@@ -92,10 +92,10 @@ class AdvertisementCallbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def send_brush(
         self, state, seconds=0, *, press=0, sector=1, connectable=False,
-        address=ADDRESS, rssi=-60,
+        address=ADDRESS, rssi=-60, sector_count=4,
     ):
         payload = bytes(
-            (7, 0x31, 36, state, press, seconds // 60, seconds % 60, 0, sector, 0, 4)
+            (7, 0x31, 36, state, press, seconds // 60, seconds % 60, 0, sector, 0, sector_count)
         )
         return await self.send(
             service_info(address, self.h.clock.now, payload, connectable=connectable, rssi=rssi)
@@ -155,6 +155,99 @@ class AdvertisementCallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(h.c.data["last_session_duration"], 120)
         self.assertEqual(h.c.data["sessions_today"], 1)
         self.assertEqual(h.connections, [])
+
+    async def test_running_count_replaces_cached_wake_hint(self):
+        h = self.h
+        await self.send_brush(8, sector=0)
+        h.c.async_start()
+        self.assertEqual(h.c.data["number_of_sectors"], 4)
+
+        await h._advance(80)
+        await self.send_brush(3, 80, sector=5, sector_count=6)
+        self.assertEqual(h.publications[-1]["number_of_sectors"], 6)
+        self.assertEqual(h.publications[-1]["sector"], "sector_5")
+
+        await h._advance(20)
+        await self.send_brush(3, 100, sector=0x0F, sector_count=6)
+        self.assertEqual(h.publications[-1]["sector"], "sector_6")
+
+    async def test_last_sector_packet_refreshes_count_when_earlier_steps_are_missed(self):
+        h = self.h
+        h.c.async_start()
+        await self.send_brush(3, 60, sector=4)
+        await h._advance(40)
+        await self.send_brush(3, 100, sector=7, sector_count=6)
+        self.assertEqual(h.c.data["number_of_sectors"], 6)
+        self.assertEqual(h.c.data["sector"], "sector_6")
+
+    async def test_absent_or_inconsistent_running_count_keeps_last_valid_hint(self):
+        h = self.h
+        h.c.async_start()
+        await self.send_brush(3, 60, sector=4, sector_count=6)
+        await h._advance(20)
+        await self.send_brush(3, 80, sector=5, sector_count=4)
+        self.assertEqual(h.c.data["number_of_sectors"], 6)
+        self.assertEqual(h.c.data["sector"], "sector_5")
+
+        await h._advance(20)
+        await self.send_brush(3, 100, sector=7, sector_count=0)
+        self.assertEqual(h.c.data["number_of_sectors"], 6)
+        self.assertEqual(h.c.data["sector"], "sector_6")
+
+    async def test_quiet_count_cannot_replace_running_hint(self):
+        h = self.h
+        h.c.async_start()
+        await self.send_brush(3, 110, sector=7, sector_count=6)
+        await h._advance(10)
+        await self.send_brush(9, 120, sector=7)
+        self.assertEqual(h.c.data["number_of_sectors"], 6)
+        self.assertEqual(h.c.data["sector"], "no_sector")
+
+    async def test_new_four_step_routine_can_replace_prior_six_step_hint(self):
+        h = self.h
+        h.c.async_start()
+        await self.send_brush(3, 0, sector_count=6)
+        await h._advance(120)
+        await self.send_brush(9, 120, sector=7, sector_count=6)
+        await h._advance(30)
+        await self.send_brush(3, 0, sector_count=4)
+        self.assertEqual(h.c.data["number_of_sectors"], 4)
+        await h._advance(120)
+        await self.send_brush(3, 120, sector=7, sector_count=4)
+        self.assertEqual(h.c.data["sector"], "sector_4")
+
+    async def test_running_count_cannot_replace_a_verified_pacer_schedule(self):
+        h = self.h
+        h.c.async_start()
+        await self.send_brush(8, sector=0)
+        h.c._apply_pacer(bytes([30] * 4))
+        h.c._apply_pacer(None)
+        await h._advance(100)
+        await self.send_brush(3, 100, sector=7, sector_count=6)
+        self.assertEqual(h.c.data["number_of_sectors"], 4)
+        self.assertEqual(h.c.data["sector"], "sector_4")
+        self.assertEqual(h.c.data["sector_times"], [30, 30, 30, 30])
+
+    async def test_running_count_can_refresh_after_empty_pacer_read(self):
+        h = self.h
+        h.c.async_start()
+        h.c._apply_pacer(bytes(8))
+        h.c._apply_ff09_sector(0xF0, 8)
+        self.assertIsNone(h.c.data["number_of_sectors"])
+        await self.send_brush(8, sector=0)
+        await h._advance(100)
+        await self.send_brush(3, 100, sector=7, sector_count=6)
+        self.assertEqual(h.c.data["number_of_sectors"], 6)
+        self.assertEqual(h.c.data["sector"], "sector_6")
+        self.assertIsNone(h.c.data["sector_times"])
+
+    async def test_running_advertisement_preserves_an_ff09_count(self):
+        h = self.h
+        h.c.async_start()
+        await h.c._async_apply_charger_passthrough("FF09", bytes((0xF0, 0, 4)))
+        await self.send_brush(3, 100, sector=7, sector_count=6)
+        self.assertEqual(h.c.data["number_of_sectors"], 4)
+        self.assertEqual(h.c.data["sector"], "sector_4")
 
     async def test_passive_first_packet_after_start_without_history(self):
         h = self.h

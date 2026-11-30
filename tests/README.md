@@ -21,9 +21,9 @@ For v0.7.44, the complete suite passes on Home Assistant 2024.4.4
 with Python 3.12 and Home Assistant 2026.8.3 with Python 3.14. Tests
 cover the transport with simulated Bluetooth devices and proxy slots.
 
-## Issue 53: passive Bluetooth scanner updates
+## Issues 53 and 61: passive Bluetooth scanner updates and pacer counts
 
-Run the 21 regression cases with:
+Run the advertisement callback tests with:
 
 ```bash
 .venv-test/bin/python -m pytest tests/test_advertisement_callbacks.py -q
@@ -31,7 +31,10 @@ Run the 21 regression cases with:
 
 The tests feed advertisements through Home Assistant's Bluetooth manager.
 They cover cached setup, passive and mixed scanner sources, session tracking,
-live GATT priority, and charger reachability. Bluetooth transport is simulated.
+live GATT priority, and charger reachability. Pacer regressions cover running
+counts replacing cached or older hints, a missed sector transition, quiet
+frames, missing and inconsistent counts, and precedence for FF26 and FF09.
+Bluetooth transport is simulated.
 
 ## Charger transaction deadlines
 
