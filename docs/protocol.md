@@ -302,6 +302,14 @@ bridge supplies live data, advertisements refresh identity and signal
 strength and the live source owns the brushing state. Direct GATT lookups
 and iO Sense discovery require a connection-capable route. [Issue #53](https://github.com/thomasgregg/oralb-ha/issues/53)
 
+The low three bits of byte 10 provide a count hint. A fresh running frame can
+replace a previous advertisement hint and use the new count immediately to
+resolve byte 8's final-sector marker (low bits `7`). A zero hint or a count
+smaller than the explicitly reported sector leaves the existing count in place.
+Quiet frames can seed a missing count, while a valid FF26 schedule or an FF09
+count already held by the coordinator retains priority.
+[Issue #61](https://github.com/thomasgregg/oralb-ha/issues/61)
+
 Byte 4 is a status bit field, not an enum. Bit 7 (`0x80`) indicates high
 pressure, bit 2 (`0x04`) indicates the mode button and bit 3 (`0x08`) indicates
 the power button. The remaining bits vary with other handle state. Button bits

@@ -426,8 +426,8 @@ Oral-B Live.
 
 To update an existing installation, open **Settings → Updates**, install the
 Oral-B Live update, and restart Home Assistant. The current stable release,
-[v0.7.44](releases/v0.7.44.md), includes the iO Sense discovery and reconnect
-fixes, missed passive-stop recovery, and improved protocol-6 captures.
+[v0.7.45](releases/v0.7.45.md), keeps the live pacer count current when
+Bluetooth advertisements report a different count during brushing.
 
 On Home Assistant versions earlier than 2026.11, use HACS to install or update
 **Oral-B Live**, then restart Home Assistant. Marketplace migration is automatic
@@ -489,8 +489,18 @@ show_header: false
 
 The card recognizes the `oralb_live` domain through the `toothbrush_state`
 translation key. Oral-B Live intentionally presents the same sequential pacer
-semantics as the built-in Oral-B integration; its sector entity is not a
-physical mouth-position reading.
+semantics as the built-in Oral-B integration. The live highlight follows the
+handle's timed pacer. For example, an iO9 pacing four 30-second intervals
+reports sectors 1–4, even if you brush six areas or select a six-zone card
+layout. Leave the card's sector count on **Auto** to follow the reported count,
+or select **4** for a confirmed four-step routine. The card's completed view
+can fill all drawn zones based on brushing duration.
+
+If the live highlight stalls, check **Pacer sector** and its `sector_raw`
+attribute, **Pacer sector count** and its `sector_times_seconds` attribute,
+and the toothbrush state's `data_source` while the motor is running. Include
+the card version and sector-count setting when reporting a mismatch.
+[Issue #61](https://github.com/thomasgregg/oralb-ha/issues/61)
 
 A simple session log:
 

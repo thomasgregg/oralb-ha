@@ -356,6 +356,7 @@ class OralBLiveCoordinator:
         self._charger_timer_anchor: tuple[int, float] | None = None
         self._charger_tick_task: asyncio.Task | None = None
         self._pacer_anchor: tuple[int, int, int] | None = None
+        self._pacer_count_from_advertisement = False
         # Distinguish a failed/not-yet-attempted FF26 read from a successful
         # read of an empty schedule.  Only the latter makes FF09's total hint
         # demonstrably untrustworthy.
@@ -530,11 +531,7 @@ class OralBLiveCoordinator:
         )
         self._apply_sector(
             payload[ADV_IDX_SECTOR],
-            (
-                payload[ADV_IDX_TOTAL_SECTORS]
-                if self.data["number_of_sectors"] is None
-                else None
-            ),
+            payload[ADV_IDX_TOTAL_SECTORS],
             payload[ADV_IDX_SECTOR_TIMER],
             track_session=track_session,
         )
@@ -3059,14 +3056,17 @@ class OralBLiveCoordinator:
         track_session: bool = True,
     ) -> None:
         self.data["sector_raw"] = raw
+        running = self.data["state_raw"] == RUNNING_STATE
+        current_total = self.data["number_of_sectors"]
+        # A fresh running frame can correct an earlier advertisement hint.
+        # Keep a schedule or FF09 count authoritative across transport changes.
+        accept_total = current_total is None or (
+            self._pacer_count_from_advertisement and track_session and running
+        )
         sector, quadrant, decoded_total = decode_sector(
-            raw,
-            total,
-            self.data.get("number_of_sectors"),
+            raw, total if accept_total else None, current_total
         )
-        self.data["sector"] = (
-            sector if self.data.get("state_raw") == RUNNING_STATE else "no_sector"
-        )
+        self.data["sector"] = sector if running else "no_sector"
         if (
             track_session
             and self._session_active
@@ -3074,8 +3074,13 @@ class OralBLiveCoordinator:
             and quadrant is not None
         ):
             self._session_sectors.add(quadrant)
-        if decoded_total:
+        if (
+            decoded_total is not None
+            and decoded_total != current_total
+            and (quadrant is None or quadrant <= decoded_total)
+        ):
             self.data["number_of_sectors"] = decoded_total
+            self._pacer_count_from_advertisement = True
         self._apply_pacer_anchor(quadrant, sector_timer)
 
     def _apply_ff09_sector(
@@ -3213,6 +3218,7 @@ class OralBLiveCoordinator:
         parsed = parse_pacer(payload)
         self._pacer_configuration_read = True
         self._pacer_configuration_valid = bool(parsed)
+        self._pacer_count_from_advertisement = False
         if not parsed:
             # A successful all-zero/empty FF26 read means no timer schedule is
             # configured.  Clear any retained schedule and do not let FF09's
