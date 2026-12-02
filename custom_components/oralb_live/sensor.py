@@ -7,9 +7,11 @@ keep working, with additional session, display, battery and brush diagnostics.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -20,12 +22,14 @@ from homeassistant.const import (
     DEGREE,
     PERCENTAGE,
     SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
     UnitOfTemperature,
     UnitOfTime,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import (
@@ -35,12 +39,13 @@ from homeassistant.helpers.device_registry import (
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import DurationConverter
 
 from .availability import resolve_toothbrush_entity_availability
 from .const import (
     DOMAIN,
+    MODES,
     SIGNAL_CHARGER_DISCOVERED,
     SIGNAL_CHARGER_UPDATE,
     SIGNAL_UPDATE,
@@ -56,6 +61,7 @@ class OralBSensorDescription(SensorEntityDescription):
 
     data_key: str = ""
     restore: bool = False
+    restore_snapshot: bool = False
 
 
 SENSORS: tuple[OralBSensorDescription, ...] = (
@@ -106,6 +112,7 @@ SENSORS: tuple[OralBSensorDescription, ...] = (
         translation_key="mode",
         name="Mode",
         data_key="mode",
+        restore_snapshot=True,
     ),
     OralBSensorDescription(
         key="sector",
@@ -128,6 +135,7 @@ SENSORS: tuple[OralBSensorDescription, ...] = (
         name="Pacer sector count",
         data_key="number_of_sectors",
         entity_category=EntityCategory.DIAGNOSTIC,
+        restore_snapshot=True,
     ),
     OralBSensorDescription(
         key="target_duration",
@@ -140,6 +148,7 @@ SENSORS: tuple[OralBSensorDescription, ...] = (
         native_unit_of_measurement=UnitOfTime.SECONDS,
         device_class=SensorDeviceClass.DURATION,
         entity_category=EntityCategory.DIAGNOSTIC,
+        restore_snapshot=True,
     ),
     OralBSensorDescription(
         key="smiley",
@@ -190,6 +199,7 @@ SENSORS: tuple[OralBSensorDescription, ...] = (
         native_unit_of_measurement=UnitOfTime.SECONDS,
         device_class=SensorDeviceClass.DURATION,
         entity_category=EntityCategory.DIAGNOSTIC,
+        restore_snapshot=True,
     ),
     OralBSensorDescription(
         key="ring_color",
@@ -482,7 +492,7 @@ async def async_setup_entry(
     )
 
 
-class OralBLiveSensor(SensorEntity, RestoreEntity):
+class OralBLiveSensor(RestoreSensor):
     """A single Oral-B Live sensor."""
 
     _attr_should_poll = False
@@ -497,6 +507,7 @@ class OralBLiveSensor(SensorEntity, RestoreEntity):
         self.entity_description: OralBSensorDescription = description
         self._attr_unique_id = f"{coordinator.address}-{description.key}"
         self._attr_native_value = self._native_value(coordinator.data)
+        self._restored_snapshot: tuple[Any, dict[str, Any]] | None = None
         self._last_device_identity: tuple[Any, ...] | None = None
         self._attr_device_info = self._device_info(coordinator.data)
 
@@ -523,38 +534,109 @@ class OralBLiveSensor(SensorEntity, RestoreEntity):
             ),
         )
 
+    async def _async_restored_value(self, last: State) -> Any:
+        """Restore a native duration or convert a legacy display state."""
+        description = self.entity_description
+        if description.device_class is SensorDeviceClass.TIMESTAMP:
+            return dt_util.parse_datetime(last.state)
+        if description.key == "mode":
+            if last.state in MODES.values() and last.state not in ("off", "settings"):
+                return last.state
+            return None
+        if description.device_class is SensorDeviceClass.DURATION:
+            native_unit = description.native_unit_of_measurement
+            stored = await self.async_get_last_sensor_data()
+            if stored is not None:
+                raw, unit = stored.native_value, stored.native_unit_of_measurement
+            else:
+                raw = last.state
+                unit = last.attributes.get("unit_of_measurement")
+                if unit is None and description.restore:
+                    unit = native_unit
+            if unit not in DurationConverter.VALID_UNITS:
+                return None
+            try:
+                value = DurationConverter.convert(float(raw), unit, native_unit)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not isfinite(value) or value < 0:
+                return None
+            if description.key == "refill_brushing_time":
+                return value
+            seconds_or_days = round(value)
+            if description.key == "battery_time_remaining" and seconds_or_days >= 0xFFFF:
+                return None
+            return seconds_or_days
+        if description.key in ("sessions_today", "battery", "number_of_sectors"):
+            try:
+                value = float(last.state)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not isfinite(value) or value < 0:
+                return None
+            if description.key == "number_of_sectors" and (value < 1 or not value.is_integer()):
+                return None
+            if description.key == "battery" and value > 100:
+                return None
+            return int(value)
+        return last.state
+
+    def _snapshot_attributes(self, value: Any, last: State) -> dict[str, Any]:
+        """Keep only attributes that describe the restored reading."""
+        key = self.entity_description.key
+        if key == "mode":
+            return {
+                attr: last.attributes.get(attr)
+                for attr in ("mode_raw", "available_modes", "available_modes_raw")
+            }
+        if key in ("number_of_sectors", "target_duration"):
+            times = last.attributes.get("sector_times_seconds")
+            if (
+                isinstance(times, list)
+                and times
+                and all(type(duration) is int and 0 < duration < 255 for duration in times)
+                and (len(times) == value if key == "number_of_sectors" else sum(times) == value)
+            ):
+                return {"sector_times_seconds": times, "target_duration_seconds": sum(times)}
+            return {"target_duration_seconds": value} if key == "target_duration" else {}
+        return {}
+
+    def _snapshot_superseded(
+        self, data: dict[str, Any], value: Any, attributes: dict[str, Any]
+    ) -> bool:
+        """Check whether this field was confirmed, replaced, or cleared."""
+        key = self.entity_description.key
+        if key == "battery_time_remaining":
+            return data["battery_runtime_observed"] or (
+                data["protocol_version"] == 6 and value == 0
+            )
+        if key == "mode":
+            return data["mode_observed"]
+        if data["pacer_configuration_read"]:
+            return True
+        running_count = data["pacer_running_count"]
+        if key == "number_of_sectors":
+            return running_count is not None
+        times = attributes.get("sector_times_seconds")
+        return running_count is not None and times is not None and len(times) != running_count
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        description = self.entity_description
         last = (
             await self.async_get_last_state()
-            if self.entity_description.restore
+            if description.restore or description.restore_snapshot
             else None
         )
-        # Session results must survive restarts; the brush will not replay them.
-        if (
-            last is not None
-            and last.state
-            not in (
-                None,
-                "unknown",
-                "unavailable",
-            )
-        ):
-            if self.entity_description.device_class is SensorDeviceClass.TIMESTAMP:
-                self._attr_native_value = dt_util.parse_datetime(last.state)
-            elif self.entity_description.key == "refill_brushing_time":
-                restored_value = float(last.state)
-                if last.attributes.get("unit_of_measurement") == UnitOfTime.SECONDS:
-                    restored_value /= 3600
-                self._attr_native_value = restored_value
-            elif (
-                self.entity_description.device_class is SensorDeviceClass.DURATION
-                or self.entity_description.key == "sessions_today"
-                or self.entity_description.key == "battery"
-            ):
-                self._attr_native_value = int(float(last.state))
-            else:
-                self._attr_native_value = last.state
+        value = (
+            await self._async_restored_value(last)
+            if last is not None and last.state not in (None, STATE_UNKNOWN, STATE_UNAVAILABLE)
+            else None
+        )
+        if description.restore_snapshot and value is not None and last is not None:
+            self._restored_snapshot = (value, self._snapshot_attributes(value, last))
+        elif value is not None and last is not None:
+            self._attr_native_value = value
             # Restore into the shared coordinator too. This lets a later
             # ff29 read recognize and refine a passively recorded session
             # after an integration reload, instead of counting it twice.
@@ -649,6 +731,14 @@ class OralBLiveSensor(SensorEntity, RestoreEntity):
 
     @callback
     def _handle_update(self, data: dict[str, Any]) -> None:
+        if self._restored_snapshot is not None:
+            restored_value, restored_attributes = self._restored_snapshot
+            if not self._snapshot_superseded(data, restored_value, restored_attributes):
+                self._attr_native_value = restored_value
+                self._attr_extra_state_attributes = restored_attributes
+                self.async_write_ha_state()
+                return
+            self._restored_snapshot = None
         value = self._native_value(data)
         # Restored session values must not be wiped by a fresh coordinator
         # that has not seen a session yet.
@@ -799,6 +889,8 @@ class OralBLiveSensor(SensorEntity, RestoreEntity):
 
     @property
     def assumed_state(self) -> bool:
+        if self._restored_snapshot is not None:
+            return True
         _available, assumed = resolve_toothbrush_entity_availability(
             self.coordinator.available, self._attr_native_value is not None
         )

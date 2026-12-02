@@ -21,6 +21,20 @@ For v0.7.44, the complete suite passes on Home Assistant 2024.4.4
 with Python 3.12 and Home Assistant 2026.8.3 with Python 3.14. Tests
 cover the transport with simulated Bluetooth devices and proxy slots.
 
+## Issue 63: sensor restoration
+
+```bash
+.venv-test/bin/python -m pytest tests/test_sensor_restart.py -q
+```
+
+The tests save and reload Home Assistant's restore state across independent
+instances. They cover native and legacy display units, restart with two
+brushes, repeated restarts while asleep, updates during sensor setup, and
+explicit clears. Simulated Bluetooth frames exercise late protocol discovery,
+battery packets without runtime, and fresh pacer observations versus cached
+advertisements. Live session and electrical readings are excluded from restart
+restoration.
+
 ## Issues 53 and 61: passive Bluetooth scanner updates and pacer counts
 
 Run the advertisement callback tests with:

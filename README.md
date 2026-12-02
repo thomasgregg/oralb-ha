@@ -206,10 +206,23 @@ charger link drops or stops returning usable data, the integration makes
 up to three reconnect attempts while the charger remains reachable.
 [Issue #58](https://github.com/thomasgregg/oralb-ha/issues/58)
 
-The toothbrush is a sleepy Bluetooth device and can stop advertising while it
-is docked or otherwise inactive. Oral-B Live keeps the last valid toothbrush
-values available in that situation and marks them as assumed until a fresh
-advertisement, direct connection or charger update arrives.
+The toothbrush can stop advertising while docked or inactive. During normal
+operation, readings retained while the brush is unreachable are marked with
+`assumed_state: true`.
+
+After a Home Assistant restart or integration reload, **Battery time remaining**,
+**Pacer sector count**, **Target duration**, and the last usable **Mode** can
+restore a saved value. A restored value stays assumed until the brush reports
+that reading or explicitly clears it. For example, a battery percentage update
+does not confirm the runtime estimate. Live values such as toothbrush state,
+brushing time, pressure, and pacer progress use Bluetooth data. The previous
+session's smiley is available in **Last session** under `display_face`.
+
+Automations can still read an assumed value. When a fresh reading matters,
+check `assumed_state` as well as the sensor value. An installation without a
+usable saved value needs a brush reading first. No additional Bluetooth
+connection is started for restoration.
+[Issue #63](https://github.com/thomasgregg/oralb-ha/issues/63)
 
 Completed sessions are reconstructed from the live or passive stream. A brief
 motor pause remains provisional for up to 20 seconds: resuming with a continuing
@@ -426,8 +439,8 @@ Oral-B Live.
 
 To update an existing installation, open **Settings → Updates**, install the
 Oral-B Live update, and restart Home Assistant. The current stable release,
-[v0.7.45](releases/v0.7.45.md), keeps the live pacer count current when
-Bluetooth advertisements report a different count during brushing.
+[v0.7.46](releases/v0.7.46.md), restores selected brush readings while the
+brush is asleep after a restart.
 
 On Home Assistant versions earlier than 2026.11, use HACS to install or update
 **Oral-B Live**, then restart Home Assistant. Marketplace migration is automatic
