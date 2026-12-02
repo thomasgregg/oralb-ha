@@ -180,6 +180,12 @@ payload with voltage, signed current and temperature. Older or differently
 featured brushes can return a shorter payload, so fields are decoded only when
 their bytes are present.
 
+Protocol 6 can report zero for an unavailable runtime estimate. Other known
+protocols can report a genuine zero. When FF05 arrives before the brush's
+protocol is known, the percentage is published immediately and the zero runtime
+is resolved when the protocol is identified. A shorter FF05 leaves the last
+runtime estimate in place. An explicit unavailable runtime clears it.
+
 `FF06` is the button characteristic, not pressure. Pressure is `FF0B`; its
 first byte is `0` low, `1` normal or `2` high. A captured protocol-8/9 payload
 also contains a timestamp, force, oscillation-angle word, drive-target word and

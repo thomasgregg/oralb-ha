@@ -194,6 +194,7 @@ class OralBLiveCoordinator:
             "pressure_source": None,
             "mode": None,
             "mode_raw": None,
+            "mode_observed": False,
             "available_modes": None,
             "available_modes_raw": None,
             "sector": None,
@@ -202,11 +203,14 @@ class OralBLiveCoordinator:
             "number_of_sectors": None,
             "sector_times": None,
             "target_duration": None,
+            "pacer_running_count": None,
+            "pacer_configuration_read": False,
             "smiley": None,
             "smiley_raw": None,
             "smiley_source": None,
             "battery": None,
             "battery_time_remaining": None,
+            "battery_runtime_observed": False,
             "battery_voltage": None,
             "battery_current": None,
             "battery_temperature": None,
@@ -357,11 +361,8 @@ class OralBLiveCoordinator:
         self._charger_tick_task: asyncio.Task | None = None
         self._pacer_anchor: tuple[int, int, int] | None = None
         self._pacer_count_from_advertisement = False
-        # Distinguish a failed/not-yet-attempted FF26 read from a successful
-        # read of an empty schedule.  Only the latter makes FF09's total hint
-        # demonstrably untrustworthy.
-        self._pacer_configuration_read = False
         self._pacer_configuration_valid = False
+        self._pending_battery_runtime_zero = False
         self._charger_session_record: bytes | None = None
         self._charger_session_record_sampled_at: datetime | None = None
         self._charger_session_rtc: bytes | None = None
@@ -523,7 +524,7 @@ class OralBLiveCoordinator:
         # The state transition may also open a session. Offer it the first
         # timer sample again so the tracker can keep it.
         self._track_session_time(self.data["time"], confirm_session=track_session)
-        self._apply_mode(payload[ADV_IDX_MODE])
+        self._apply_mode(payload[ADV_IDX_MODE], observed=track_session)
         self._apply_smiley(
             bytes((decode_display_face(payload[ADV_IDX_SECTOR]),)),
             source=DATA_SOURCE_ADVERTISEMENT,
@@ -3041,9 +3042,11 @@ class OralBLiveCoordinator:
                 else max(self._session_pressure_force_max, force)
             )
 
-    def _apply_mode(self, raw: int) -> None:
+    def _apply_mode(self, raw: int, *, observed: bool = True) -> None:
         self.data["mode_raw"] = raw
         self.data["mode"] = MODES.get(raw, f"mode_{raw}")
+        if observed:
+            self.data["mode_observed"] = True
         if self._session_active:
             self._session_mode = self.data["mode"]
 
@@ -3074,13 +3077,12 @@ class OralBLiveCoordinator:
             and quadrant is not None
         ):
             self._session_sectors.add(quadrant)
-        if (
-            decoded_total is not None
-            and decoded_total != current_total
-            and (quadrant is None or quadrant <= decoded_total)
-        ):
-            self.data["number_of_sectors"] = decoded_total
-            self._pacer_count_from_advertisement = True
+        if decoded_total is not None and (quadrant is None or quadrant <= decoded_total):
+            if decoded_total != current_total:
+                self.data["number_of_sectors"] = decoded_total
+                self._pacer_count_from_advertisement = True
+            if accept_total and track_session and running and (total or 0) & 0x07:
+                self.data["pacer_running_count"] = decoded_total
         self._apply_pacer_anchor(quadrant, sector_timer)
 
     def _apply_ff09_sector(
@@ -3090,7 +3092,7 @@ class OralBLiveCoordinator:
         self.data["sector_raw"] = raw
         trusted_total = (
             None
-            if self._pacer_configuration_read
+            if self.data["pacer_configuration_read"]
             and not self._pacer_configuration_valid
             else total
         )
@@ -3158,6 +3160,17 @@ class OralBLiveCoordinator:
             payload,
             protocol_version=self.data.get("protocol_version"),
         )
+        if "battery_time_remaining" in parsed:
+            # FF05 can arrive before FF02. Zero is ambiguous until we know the
+            # protocol, but the percentage can be published immediately.
+            self._pending_battery_runtime_zero = (
+                parsed["battery_time_remaining"] == 0
+                and self.data["protocol_version"] is None
+            )
+            if self._pending_battery_runtime_zero:
+                del parsed["battery_time_remaining"]
+            else:
+                self.data["battery_runtime_observed"] = True
         self.data.update(parsed)
         if self.data.get("protocol_version") == 6:
             _LOGGER.debug(
@@ -3201,6 +3214,10 @@ class OralBLiveCoordinator:
             model_id, f"Oral-B model 0x{model_id:02x}"
         )
         self.data["protocol_version"] = protocol_version
+        if self._pending_battery_runtime_zero:
+            self._pending_battery_runtime_zero = False
+            self.data["battery_time_remaining"] = None if protocol_version == 6 else 0
+            self.data["battery_runtime_observed"] = True
         self.data["firmware_revision"] = firmware_revision
         if second_controller_version is not None:
             self.data["second_controller_version"] = second_controller_version
@@ -3216,7 +3233,7 @@ class OralBLiveCoordinator:
         if payload is None:
             return
         parsed = parse_pacer(payload)
-        self._pacer_configuration_read = True
+        self.data["pacer_configuration_read"] = True
         self._pacer_configuration_valid = bool(parsed)
         self._pacer_count_from_advertisement = False
         if not parsed:
