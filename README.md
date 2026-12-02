@@ -1,4 +1,4 @@
-# <img src="custom_components/oralb_live/brand/icon.png" width="40" height="40" alt=""> Oral-B Live
+# <img src="custom_components/oralb_live/brand/icon.png" width="24" height="24" alt=""> Oral-B Live
 
 [![Marketplace listed][marketplace-badge]][marketplace-docs] [![Release][release-badge]][release-url]
 
