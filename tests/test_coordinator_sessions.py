@@ -1856,6 +1856,18 @@ class LiveSectorNumberingTests(unittest.TestCase):
         c._apply_ff09_sector(0, 6)
         self.assertEqual(c.data["number_of_sectors"], 6)
 
+    def test_ff09_count_requires_consistent_sector_evidence(self) -> None:
+        c = self._coordinator()
+        self._notify(c, 4, 2)
+        self.assertIsNone(c.data["number_of_sectors"])
+        self._notify(c, 0, 4)
+        for raw in (0, 3, 0xF0, 0xFF):
+            self._notify(c, raw, 8)
+            self.assertEqual(c.data["number_of_sectors"], 4)
+        self._notify(c, 7, 8)
+        self.assertEqual(c.data["sector"], "sector_8")
+        self.assertEqual(c.data["number_of_sectors"], 8)
+
     def test_the_advertisement_still_counts_from_one(self) -> None:
         """The other wire format is untouched: its 1 is the first zone."""
         c = self._coordinator()

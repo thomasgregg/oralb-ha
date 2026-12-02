@@ -194,7 +194,6 @@ class OralBLiveCoordinator:
             "pressure_source": None,
             "mode": None,
             "mode_raw": None,
-            "mode_observed": False,
             "available_modes": None,
             "available_modes_raw": None,
             "sector": None,
@@ -203,14 +202,13 @@ class OralBLiveCoordinator:
             "number_of_sectors": None,
             "sector_times": None,
             "target_duration": None,
-            "pacer_running_count": None,
+            "pacer_observed_count": None,
             "pacer_configuration_read": False,
             "smiley": None,
             "smiley_raw": None,
             "smiley_source": None,
             "battery": None,
             "battery_time_remaining": None,
-            "battery_runtime_observed": False,
             "battery_voltage": None,
             "battery_current": None,
             "battery_temperature": None,
@@ -361,8 +359,9 @@ class OralBLiveCoordinator:
         self._charger_tick_task: asyncio.Task | None = None
         self._pacer_anchor: tuple[int, int, int] | None = None
         self._pacer_count_from_advertisement = False
-        self._pacer_configuration_valid = False
         self._pending_battery_runtime_zero = False
+        self.observed_fields: set[str] = set()
+        self._battery_field_versions: dict[str, int] = {}
         self._charger_session_record: bytes | None = None
         self._charger_session_record_sampled_at: datetime | None = None
         self._charger_session_rtc: bytes | None = None
@@ -695,11 +694,10 @@ class OralBLiveCoordinator:
     def complete_last_session_restore(self) -> None:
         """Finish migration once the legacy last-session timestamp is known."""
         self._last_session_restore_complete = True
-        if self._pending_legacy_sessions_today is None or self._sessions_today_changed:
-            return
-        count = self._pending_legacy_sessions_today
-        self._pending_legacy_sessions_today = None
-        self._restore_legacy_sessions_today(count, dt_util.now().date())
+        if self._pending_legacy_sessions_today is not None and not self._sessions_today_changed:
+            count = self._pending_legacy_sessions_today
+            self._pending_legacy_sessions_today = None
+            self._restore_legacy_sessions_today(count, dt_util.now().date())
         self._push()
 
     def _restore_legacy_sessions_today(self, count: int, today: date) -> None:
@@ -910,8 +908,10 @@ class OralBLiveCoordinator:
                 return value
             return None
 
+        battery_versions = self._battery_field_versions.copy()
+        status = await read(CHAR_STATUS_BLOB, "status")
         if self._apply_battery_status(
-            await read(CHAR_STATUS_BLOB, "status"), DATA_SOURCE_DIRECT
+            status, DATA_SOURCE_DIRECT, read_versions=battery_versions
         ):
             self._mark_maintenance_sync_success()
         self._apply_device_info(await read(CHAR_MODEL_ID, "device info"))
@@ -962,7 +962,6 @@ class OralBLiveCoordinator:
             self._apply_pressure(payload, DATA_SOURCE_DIRECT)
         elif uuid == CHAR_STATUS_BLOB:
             if self._apply_battery_status(payload, DATA_SOURCE_DIRECT):
-                self._mark_direct_sample(uuid)
                 self._mark_maintenance_sync_success()
         elif uuid == CHAR_SMILEY:
             # A real notification contradicts earlier missing-table evidence.
@@ -1585,6 +1584,7 @@ class OralBLiveCoordinator:
                         max_attempts=2,
                     )
                     maintenance_revision = self._maintenance_revision
+                    battery_versions = self._battery_field_versions.copy()
                     stage = "FF05 battery"
                     status = await self._async_quiet_read(
                         client, CHAR_STATUS_BLOB, "status"
@@ -1592,7 +1592,7 @@ class OralBLiveCoordinator:
                     if not self._owns_brief_sync(association):
                         return _SyncOutcome("deferred")
                     battery_refreshed = self._apply_battery_status(
-                        status, DATA_SOURCE_DIRECT
+                        status, DATA_SOURCE_DIRECT, read_versions=battery_versions
                     )
                     if battery_refreshed:
                         if self._maintenance_revision == maintenance_revision:
@@ -2022,6 +2022,7 @@ class OralBLiveCoordinator:
             self.data["battery"] = battery_end
             self.data["battery_updated_at"] = battery_measured_at
             self.data["battery_source"] = DATA_SOURCE_SESSION
+            self.observed_fields.add("battery")
         current_duration = self.data.get("last_session_duration")
         previous_start = self.data.get("last_session_start")
         current_identity = (
@@ -2064,6 +2065,13 @@ class OralBLiveCoordinator:
         if (
             key in self._session_record_keys or legacy_duplicate
         ) and not refines_same_timestamp:
+            if current_identity and duration == current_duration:
+                # The same session can supply previously missing fields
+                # without changing its duration or contributing another count.
+                if self.data["last_session_sectors"] is None and parsed["number_of_sectors"]:
+                    self.data["last_session_sectors"] = parsed["number_of_sectors"]
+                if self.data["last_session_battery_end"] is None:
+                    self.data["last_session_battery_end"] = battery_end
             if legacy_duplicate:
                 # Migrate the known record even when no new summary is needed.
                 # Otherwise the first newer record would erase this identity,
@@ -2128,8 +2136,8 @@ class OralBLiveCoordinator:
             self.data["last_session_mode"] = MODES.get(mode_raw, f"mode_{mode_raw}")
             self.data["last_session_id"] = parsed["session_id"]
             self.data["last_session_target_duration"] = parsed["target_duration"]
-            if parsed["number_of_sectors"]:
-                self.data["last_session_sectors"] = parsed["number_of_sectors"]
+            if parsed["number_of_sectors"] or not reconciles_passive_session:
+                self.data["last_session_sectors"] = parsed["number_of_sectors"] or None
             self.data["last_session_high_pressure"] = parsed["high_pressure_events"]
             self.data["last_session_low_pressure"] = parsed["low_pressure_events"]
             self.data["last_session_high_pressure_time"] = parsed["high_pressure_time"]
@@ -3046,7 +3054,7 @@ class OralBLiveCoordinator:
         self.data["mode_raw"] = raw
         self.data["mode"] = MODES.get(raw, f"mode_{raw}")
         if observed:
-            self.data["mode_observed"] = True
+            self.observed_fields.add("mode")
         if self._session_active:
             self._session_mode = self.data["mode"]
 
@@ -3082,7 +3090,7 @@ class OralBLiveCoordinator:
                 self.data["number_of_sectors"] = decoded_total
                 self._pacer_count_from_advertisement = True
             if accept_total and track_session and running and (total or 0) & 0x07:
-                self.data["pacer_running_count"] = decoded_total
+                self.data["pacer_observed_count"] = decoded_total
         self._apply_pacer_anchor(quadrant, sector_timer)
 
     def _apply_ff09_sector(
@@ -3090,22 +3098,30 @@ class OralBLiveCoordinator:
     ) -> None:
         """Apply a zero-based quadrant value from FF09."""
         self.data["sector_raw"] = raw
-        trusted_total = (
-            None
-            if self.data["pacer_configuration_read"]
-            and not self._pacer_configuration_valid
-            else total
+        # A complete FF26 schedule outranks FF09. An explicit empty FF26
+        # also rules out FF09's firmware-dependent slot-count hint.
+        quadrant_index = raw & 0x07
+        has_quadrant = raw not in (0xF0, 0xFF)
+        accepts_total = (
+            not self.data["pacer_configuration_read"]
+            and total is not None
+            and 1 <= total <= 8
+            and (not has_quadrant or quadrant_index < total)
+            # Eight may describe capacity until FF26 or the brush actually
+            # reaching the eighth sector confirms it.
+            and (total < 8 or (has_quadrant and quadrant_index == 7))
         )
+        running = self.data["state_raw"] == RUNNING_STATE
         sector, quadrant, decoded_total = decode_ff09_sector(
             raw,
-            trusted_total,
-            self.data.get("number_of_sectors"),
+            total if accepts_total else None,
+            None if accepts_total else self.data["number_of_sectors"],
         )
-        self.data["sector"] = (
-            sector if self.data.get("state_raw") == RUNNING_STATE else "no_sector"
-        )
-        if decoded_total:
+        self.data["sector"] = sector if running else "no_sector"
+        if accepts_total:
             self.data["number_of_sectors"] = decoded_total
+            self._pacer_count_from_advertisement = False
+            self.data["pacer_observed_count"] = decoded_total
         if self._session_active and quadrant is not None:
             self._session_sectors.add(quadrant)
         self._apply_pacer_anchor(quadrant, sector_timer)
@@ -3153,6 +3169,8 @@ class OralBLiveCoordinator:
         self,
         payload: bytes | bytearray | None,
         source: str | None = None,
+        *,
+        read_versions: dict[str, int] | None = None,
     ) -> bool:
         if payload is None:
             return False
@@ -3160,6 +3178,14 @@ class OralBLiveCoordinator:
             payload,
             protocol_version=self.data.get("protocol_version"),
         )
+        if read_versions is not None:
+            parsed = {
+                key: value
+                for key, value in parsed.items()
+                if read_versions.get(key) == self._battery_field_versions.get(key)
+            }
+        for key in parsed:
+            self._battery_field_versions[key] = self._battery_field_versions.get(key, 0) + 1
         if "battery_time_remaining" in parsed:
             # FF05 can arrive before FF02. Zero is ambiguous until we know the
             # protocol, but the percentage can be published immediately.
@@ -3169,9 +3195,8 @@ class OralBLiveCoordinator:
             )
             if self._pending_battery_runtime_zero:
                 del parsed["battery_time_remaining"]
-            else:
-                self.data["battery_runtime_observed"] = True
         self.data.update(parsed)
+        self.observed_fields.update(parsed)
         if self.data.get("protocol_version") == 6:
             _LOGGER.debug(
                 "%s: protocol-6 FF05 capture at %s from %s: %s "
@@ -3217,7 +3242,7 @@ class OralBLiveCoordinator:
         if self._pending_battery_runtime_zero:
             self._pending_battery_runtime_zero = False
             self.data["battery_time_remaining"] = None if protocol_version == 6 else 0
-            self.data["battery_runtime_observed"] = True
+            self.observed_fields.add("battery_time_remaining")
         self.data["firmware_revision"] = firmware_revision
         if second_controller_version is not None:
             self.data["second_controller_version"] = second_controller_version
@@ -3234,7 +3259,6 @@ class OralBLiveCoordinator:
             return
         parsed = parse_pacer(payload)
         self.data["pacer_configuration_read"] = True
-        self._pacer_configuration_valid = bool(parsed)
         self._pacer_count_from_advertisement = False
         if not parsed:
             # A successful all-zero/empty FF26 read means no timer schedule is
@@ -3257,6 +3281,7 @@ class OralBLiveCoordinator:
             self.data["available_modes"] = [
                 MODES.get(raw, f"mode_{raw}") for raw in raw_modes
             ]
+            self.observed_fields.add("available_modes")
 
     def _apply_refill(self, payload: bytes | bytearray | None) -> None:
         if payload is None:
@@ -3264,10 +3289,11 @@ class OralBLiveCoordinator:
         parsed = parse_refill_remainder(payload)
         if parsed:
             self.data.update(parsed)
-            if "refill_brushing_time" in parsed:
-                self.data["refill_brushing_time_hours"] = (
-                    parsed["refill_brushing_time"] / 3600
-                )
+            seconds = parsed["refill_brushing_time"]
+            self.data["refill_brushing_time_hours"] = (
+                seconds / 3600 if seconds is not None else None
+            )
+            self.observed_fields.update(("refill_days", "refill_brushing_time_hours"))
             state_raw = parsed["refill_state_raw"]
             self.data["refill_state"] = REFILL_STATES.get(
                 state_raw, f"state_{state_raw}"
@@ -3275,7 +3301,9 @@ class OralBLiveCoordinator:
 
     def _apply_ring_color(self, payload: bytes | bytearray | None) -> None:
         if payload is not None:
-            self.data.update(parse_ring_color(payload))
+            parsed = parse_ring_color(payload)
+            self.data.update(parsed)
+            self.observed_fields.update(parsed)
 
     def _apply_smiley(
         self,

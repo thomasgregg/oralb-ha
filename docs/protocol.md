@@ -184,7 +184,9 @@ Protocol 6 can report zero for an unavailable runtime estimate. Other known
 protocols can report a genuine zero. When FF05 arrives before the brush's
 protocol is known, the percentage is published immediately and the zero runtime
 is resolved when the protocol is identified. A shorter FF05 leaves the last
-runtime estimate in place. An explicit unavailable runtime clears it.
+runtime estimate in place. An explicit unavailable runtime or current clears
+that field. If a notification arrives while a read is pending, the read can
+still supply fields the notification did not report.
 
 `FF06` is the button characteristic, not pressure. Pressure is `FF0B`; its
 first byte is `0` low, `1` normal or `2` high. A captured protocol-8/9 payload
@@ -312,8 +314,12 @@ The low three bits of byte 10 provide a count hint. A fresh running frame can
 replace a previous advertisement hint and use the new count immediately to
 resolve byte 8's final-sector marker (low bits `7`). A zero hint or a count
 smaller than the explicitly reported sector leaves the existing count in place.
-Quiet frames can seed a missing count, while a valid FF26 schedule or an FF09
-count already held by the coordinator retains priority.
+Quiet frames can seed a missing count. A valid FF26 schedule takes priority
+over count hints. A consistent FF09 count can replace an advertisement hint
+or an older FF09 count. An empty FF26 schedule disables the FF09 count hint
+because some firmware sends the maximum number of slots in that case. Before
+FF26 is available, a count of eight is confirmed only when FF09 explicitly
+reports sector eight.
 [Issue #61](https://github.com/thomasgregg/oralb-ha/issues/61)
 
 Byte 4 is a status bit field, not an enum. Bit 7 (`0x80`) indicates high

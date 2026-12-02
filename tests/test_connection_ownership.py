@@ -458,30 +458,43 @@ def test_passive_frame_cannot_end_direct_session_during_initial_reads():
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("sample,expected", [(63, 63), (255, 23)])
-def test_initial_read_yields_only_to_a_valid_newer_battery_notification(sample, expected):
+@pytest.mark.parametrize(
+    ("sample", "battery", "runtime", "current"),
+    (
+        ("3f", 63, 3600, 123),
+        ("ff", 23, 3600, 123),
+        ("ff ff ff", 23, None, 123),
+        ("ff 08 07 00 00 ff ff", 23, 1800, None),
+    ),
+)
+def test_initial_battery_read_merges_fields_with_newer_notifications(sample, battery, runtime, current):
     async def exercise():
         async with brush() as h:
             client = BackendClient(connected=True)
             notify = await direct_callback(h, client, const.CHAR_STATUS_BLOB)
+            h.c.data["protocol_version"] = 8
             entered, release = asyncio.Event(), asyncio.Event()
 
             async def read(_client, uuid, label):
                 if uuid == const.CHAR_STATUS_BLOB:
                     entered.set()
                     await release.wait()
-                    return bytearray((23,))
+                    return bytearray.fromhex("17 10 0e 74 0e 7b 00 18")
                 return None
 
             with patch.object(h.c, "_async_sync_read", read):
                 initial = asyncio.create_task(h.c._async_initial_reads(client))
                 try:
                     await entered.wait()
-                    notify(SimpleNamespace(uuid=const.CHAR_STATUS_BLOB), bytearray((sample,)))
+                    notify(SimpleNamespace(uuid=const.CHAR_STATUS_BLOB), bytearray.fromhex(sample))
                 finally:
                     release.set()
                     await initial
-            assert h.c.data["battery"] == expected
+            assert h.c.data["battery"] == battery
+            assert h.c.data["battery_time_remaining"] == runtime
+            assert h.c.data["battery_current"] == current
+            assert h.c.data["battery_voltage"] == pytest.approx(3.7)
+            assert h.c.data["battery_temperature"] == 24
 
     asyncio.run(exercise())
 
