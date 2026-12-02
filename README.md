@@ -212,11 +212,13 @@ operation, readings retained while the brush is unreachable are marked with
 
 After a Home Assistant restart or integration reload, **Battery time remaining**,
 **Pacer sector count**, **Target duration**, and the last usable **Mode** can
-restore a saved value. A restored value stays assumed until the brush reports
-that reading or explicitly clears it. For example, a battery percentage update
-does not confirm the runtime estimate. Live values such as toothbrush state,
-brushing time, pressure, and pacer progress use Bluetooth data. The previous
-session's smiley is available in **Last session** under `display_face`.
+restore a saved value. Each restored reading stays assumed until the brush
+confirms or explicitly clears it. For example, a battery percentage update
+leaves the runtime estimate assumed. A fresh pacer sector count can confirm or
+replace a saved count. If it disagrees with the number of sectors in the saved
+schedule, **Target duration** waits for a new schedule. Live values such as
+toothbrush state, brushing time, pressure, and pacer progress use Bluetooth data.
+The previous session's smiley is available in **Last session** under `display_face`.
 
 Automations can still read an assumed value. When a fresh reading matters,
 check `assumed_state` as well as the sensor value. An installation without a

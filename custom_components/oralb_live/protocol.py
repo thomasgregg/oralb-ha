@@ -107,8 +107,7 @@ def parse_battery_status(
 
     if len(payload) >= 7:
         milliamperes = int.from_bytes(payload[5:7], "little", signed=True)
-        if milliamperes != -1:
-            result["battery_current"] = milliamperes
+        result["battery_current"] = None if milliamperes == -1 else milliamperes
 
     if len(payload) >= 8:
         temperature = int.from_bytes(payload[7:8], "little", signed=True)
@@ -230,19 +229,18 @@ def advance_pacer_progress(
     return sector, timer
 
 
-def parse_refill_remainder(payload: bytes | bytearray) -> dict[str, int]:
+def parse_refill_remainder(payload: bytes | bytearray) -> dict[str, int | None]:
     """Decode ff2d brush-head refill remainder."""
     if len(payload) < 5:
         return {}
 
     days = int.from_bytes(payload[1:3], "little")
     brushing_seconds = int.from_bytes(payload[3:5], "little")
-    result = {"refill_state_raw": payload[0]}
-    if days != 0xFFFF:
-        result["refill_days"] = days
-    if brushing_seconds != 0xFFFF:
-        result["refill_brushing_time"] = brushing_seconds
-    return result
+    return {
+        "refill_state_raw": payload[0],
+        "refill_days": None if days == 0xFFFF else days,
+        "refill_brushing_time": None if brushing_seconds == 0xFFFF else brushing_seconds,
+    }
 
 
 def parse_ring_color(payload: bytes | bytearray) -> dict[str, int | str]:

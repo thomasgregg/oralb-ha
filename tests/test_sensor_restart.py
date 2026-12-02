@@ -537,3 +537,142 @@ def test_existing_restored_durations_keep_their_native_units(tmp_path, key, stor
         _assert_assumed(entity, expected)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("mode", (const.CONNECTION_MODE_LIVE, const.CONNECTION_MODE_CHARGER))
+@pytest.mark.parametrize("seed", ("cached advertisement", "earlier FF09"))
+def test_ff09_updates_restored_count_and_rejects_conflicting_schedule(tmp_path, mode, seed):
+    async def exercise():
+        old = _brush(await _home(tmp_path), mode)
+        old._apply_pacer(bytes([30] * 4))
+        await _add(old, "number_of_sectors")
+        await _add(old, "target_duration")
+        await restore_state.RestoreStateData.async_save_persistent_states(old.hass)
+
+        brush = _brush(await _home(tmp_path), mode)
+        count = await _add(brush, "number_of_sectors")
+        target = await _add(brush, "target_duration")
+        _assert_assumed(count, 4)
+        _assert_assumed(target, 120)
+        brush.data["state_raw"] = const.RUNNING_STATE
+        brush._direct_available = True
+
+        async def sample(raw, total):
+            payload = bytearray((raw, 0, total))
+            if mode == const.CONNECTION_MODE_LIVE:
+                brush._on_notify(SimpleNamespace(uuid=const.CHAR_SECTOR), payload)
+            else:
+                await brush._async_apply_charger_passthrough("FF09", payload)
+            await _update(brush)
+
+        if seed == "cached advertisement":
+            brush._apply_sector(1, 4, track_session=False)
+        else:
+            await sample(0, 4)
+            assert ATTR_ASSUMED_STATE not in _state(count).attributes
+            _assert_assumed(target, 120)
+
+        await sample(4, 2)
+        assert brush.data["number_of_sectors"] == 4
+        _assert_assumed(target, 120)
+
+        await sample(4, 6)
+        assert brush.data["sector"] == "sector_5"
+        assert count.native_value == 6
+        assert ATTR_ASSUMED_STATE not in _state(count).attributes
+        assert _state(target).state == STATE_UNKNOWN
+
+    asyncio.run(exercise())
+
+
+def test_mode_metadata_refreshes_and_last_brushing_mode_survives_off(tmp_path):
+    async def exercise():
+        await _previous_run(
+            tmp_path, "mode", "sensitive", mode_raw=1, available_modes_raw=[1, 2]
+        )
+        brush = _brush(await _home(tmp_path))
+        mode = await _add(brush, "mode")
+        brush._apply_available_modes(bytes((3, 4)))
+        await _update(brush)
+        _assert_assumed(mode, "sensitive")
+        assert _state(mode).attributes["available_modes_raw"] == [3, 4]
+        brush._apply_mode(3)
+        await _update(brush)
+        brush._apply_mode(7)
+        await _update(brush)
+        assert mode.native_value == "off"
+        await restore_state.RestoreStateData.async_save_persistent_states(brush.hass)
+
+        restored = await _add(_brush(await _home(tmp_path)), "mode")
+        _assert_assumed(restored, const.MODES[3])
+        assert _state(restored).attributes["mode_raw"] == 3
+        assert _state(restored).attributes["available_modes_raw"] == [3, 4]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("key", "stored", "unit", "payload", "updated"),
+    (
+        ("battery", "40", "%", ("FF05", "28"), 40),
+        ("ring_color", "#010203", None, ("FF2B", "01 02 03 00"), "#010203"),
+        ("refill_days", "30", "d", ("FF2D", "01 ff ff 20 1c"), None),
+        ("refill_brushing_time", "2", "h", ("FF2D", "01 1e 00 ff ff"), None),
+    ),
+)
+def test_unrelated_data_leaves_retained_reading_assumed(tmp_path, key, stored, unit, payload, updated):
+    async def exercise():
+        await _previous_run(tmp_path, key, stored, unit)
+        brush = _brush(await _home(tmp_path))
+        reading = await _add(brush, key)
+        old_reading = reading.native_value
+        brush._direct_available = True
+        brush._apply_mode(3)
+        await _update(brush)
+        _assert_assumed(reading, old_reading)
+
+        characteristic, hex_payload = payload
+        await brush._async_apply_charger_passthrough(characteristic, bytes.fromhex(hex_payload))
+        await _update(brush)
+        assert reading.native_value == updated
+        assert ATTR_ASSUMED_STATE not in _state(reading).attributes
+        if updated is None:
+            assert _state(reading).state == STATE_UNKNOWN
+            restarted = _brush(await _home(tmp_path))
+            await restarted._async_apply_charger_passthrough(
+                characteristic, bytes.fromhex(hex_payload)
+            )
+            reading = await _add(restarted, key)
+            assert reading.native_value is None
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("duration_first", (True, False))
+def test_timestamped_session_duration_wins_independent_of_restore_order(tmp_path, duration_first):
+    async def exercise():
+        hass = await _home(tmp_path)
+        old_brush = _brush(hass)
+        old_duration, old_last_session = restore_state.RestoreEntity(), restore_state.RestoreEntity()
+        await _register(old_duration, old_brush, "last_session_duration")
+        await _register(old_last_session, old_brush, "last_session")
+        hass.states.async_set(
+            old_duration.entity_id, 40, {ATTR_UNIT_OF_MEASUREMENT: "s"}
+        )
+        hass.states.async_set(
+            old_last_session.entity_id, "2026-12-02T18:00:00+00:00",
+            {"duration_seconds": 125},
+        )
+        await restore_state.RestoreStateData.async_save_persistent_states(hass)
+
+        brush = _brush(await _home(tmp_path))
+        keys = ("last_session_duration", "last_session")
+        if not duration_first:
+            keys = keys[::-1]
+        with patch.object(coordinator, "async_dispatcher_send", async_dispatcher_send):
+            entities = {key: await _add(brush, key) for key in keys}
+            await brush.hass.async_block_till_done()
+        assert _state(entities["last_session"]).attributes["duration_seconds"] == 125
+        assert entities["last_session_duration"].native_value == 125
+
+    asyncio.run(exercise())

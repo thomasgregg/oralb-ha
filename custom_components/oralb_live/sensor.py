@@ -15,6 +15,7 @@ from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
+    SensorExtraStoredData,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -53,6 +54,21 @@ from .const import (
 )
 from .coordinator import OralBLiveCoordinator
 from .protocol import oscillation_angle_degrees
+
+
+MODE_ATTRIBUTES = ("mode_raw", "available_modes", "available_modes_raw")
+BRUSHING_MODES = frozenset(MODES.values()) - {"off", "settings"}
+RETAINED_READINGS = {"battery", "refill_days", "refill_brushing_time_hours", "ring_color"}
+
+
+@dataclass
+class ModeRestoreData(SensorExtraStoredData):
+    """Keep the last brushing mode even while the live brush reports Off."""
+
+    mode_attributes: dict[str, Any]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**super().as_dict(), "mode_attributes": self.mode_attributes}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -508,6 +524,8 @@ class OralBLiveSensor(RestoreSensor):
         self._attr_unique_id = f"{coordinator.address}-{description.key}"
         self._attr_native_value = self._native_value(coordinator.data)
         self._restored_snapshot: tuple[Any, dict[str, Any]] | None = None
+        self._last_usable_mode: tuple[str, dict[str, Any]] | None = None
+        self._retained_reading = False
         self._last_device_identity: tuple[Any, ...] | None = None
         self._attr_device_info = self._device_info(coordinator.data)
 
@@ -539,10 +557,6 @@ class OralBLiveSensor(RestoreSensor):
         description = self.entity_description
         if description.device_class is SensorDeviceClass.TIMESTAMP:
             return dt_util.parse_datetime(last.state)
-        if description.key == "mode":
-            if last.state in MODES.values() and last.state not in ("off", "settings"):
-                return last.state
-            return None
         if description.device_class is SensorDeviceClass.DURATION:
             native_unit = description.native_unit_of_measurement
             stored = await self.async_get_last_sensor_data()
@@ -584,11 +598,6 @@ class OralBLiveSensor(RestoreSensor):
     def _snapshot_attributes(self, value: Any, last: State) -> dict[str, Any]:
         """Keep only attributes that describe the restored reading."""
         key = self.entity_description.key
-        if key == "mode":
-            return {
-                attr: last.attributes.get(attr)
-                for attr in ("mode_raw", "available_modes", "available_modes_raw")
-            }
         if key in ("number_of_sectors", "target_duration"):
             times = last.attributes.get("sector_times_seconds")
             if (
@@ -607,18 +616,25 @@ class OralBLiveSensor(RestoreSensor):
         """Check whether this field was confirmed, replaced, or cleared."""
         key = self.entity_description.key
         if key == "battery_time_remaining":
-            return data["battery_runtime_observed"] or (
+            return key in self.coordinator.observed_fields or (
                 data["protocol_version"] == 6 and value == 0
             )
         if key == "mode":
-            return data["mode_observed"]
+            return key in self.coordinator.observed_fields
         if data["pacer_configuration_read"]:
             return True
-        running_count = data["pacer_running_count"]
+        observed_count = data["pacer_observed_count"]
         if key == "number_of_sectors":
-            return running_count is not None
+            return observed_count is not None
         times = attributes.get("sector_times_seconds")
-        return running_count is not None and times is not None and len(times) != running_count
+        return observed_count is not None and times is not None and len(times) != observed_count
+
+    @property
+    def extra_restore_state_data(self) -> SensorExtraStoredData:
+        if self.entity_description.key == "mode":
+            mode, attributes = self._last_usable_mode or (None, {})
+            return ModeRestoreData(mode, None, attributes)
+        return super().extra_restore_state_data
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -628,25 +644,44 @@ class OralBLiveSensor(RestoreSensor):
             if description.restore or description.restore_snapshot
             else None
         )
+        if description.key == "mode" and last is not None:
+            extra = await self.async_get_last_extra_data()
+            stored = extra.as_dict() if extra is not None else {}
+            if isinstance(stored.get("mode_attributes"), dict):
+                mode = stored.get("native_value")
+                attributes = stored["mode_attributes"]
+            else:
+                mode, attributes = last.state, last.attributes
+            if isinstance(mode, str) and mode in BRUSHING_MODES:
+                self._last_usable_mode = (
+                    mode, {attr: attributes.get(attr) for attr in MODE_ATTRIBUTES}
+                )
+                self._restored_snapshot = self._last_usable_mode
         value = (
             await self._async_restored_value(last)
-            if last is not None and last.state not in (None, STATE_UNKNOWN, STATE_UNAVAILABLE)
+            if (
+                last is not None
+                and description.key != "mode"
+                and last.state not in (None, STATE_UNKNOWN, STATE_UNAVAILABLE)
+            )
             else None
         )
         if description.restore_snapshot and value is not None and last is not None:
             self._restored_snapshot = (value, self._snapshot_attributes(value, last))
         elif value is not None and last is not None:
-            self._attr_native_value = value
             # Restore into the shared coordinator too. This lets a later
             # ff29 read recognize and refine a passively recorded session
             # after an integration reload, instead of counting it twice.
             restored_into_coordinator = (
                 self.coordinator.data.get(self.entity_description.data_key) is None
+                and self.entity_description.data_key not in self.coordinator.observed_fields
             )
             if restored_into_coordinator:
+                self._attr_native_value = value
                 self.coordinator.data[self.entity_description.data_key] = (
                     self._attr_native_value
                 )
+                self._retained_reading = description.data_key in RETAINED_READINGS
             if self.entity_description.key == "battery" and restored_into_coordinator:
                 last_read = last.attributes.get("last_read")
                 self.coordinator.data["battery_updated_at"] = (
@@ -659,10 +694,8 @@ class OralBLiveSensor(RestoreSensor):
                 )
             elif (
                 self.entity_description.key == "last_session"
-                and self.coordinator.data.get(self.entity_description.data_key)
-                == self._attr_native_value
+                and self.coordinator.data["last_session_start"] == value
             ):
-                self._attr_extra_state_attributes = dict(last.attributes or {})
                 restored_attributes = {
                     "last_session_duration": last.attributes.get("duration_seconds"),
                     "last_session_mode": last.attributes.get("mode"),
@@ -698,12 +731,17 @@ class OralBLiveSensor(RestoreSensor):
                     "last_session_id": last.attributes.get("session_id"),
                     "last_session_source": last.attributes.get("source"),
                 }
-                for key, value in restored_attributes.items():
-                    if value is not None and self.coordinator.data.get(key) is None:
-                        self.coordinator.data[key] = value
+                for key, attribute in restored_attributes.items():
+                    # The duration bundled with this timestamp outranks a
+                    # standalone legacy duration loaded earlier.
+                    if attribute is not None and (
+                        (key == "last_session_duration" and restored_into_coordinator)
+                        or self.coordinator.data.get(key) is None
+                    ):
+                        self.coordinator.data[key] = attribute
             if self.entity_description.key == "sessions_today":
                 self.coordinator.restore_sessions_today(
-                    int(self._attr_native_value),
+                    int(value),
                     last.attributes.get("count_date"),
                 )
                 if self.coordinator.data.get("sessions_today") is not None:
@@ -711,7 +749,7 @@ class OralBLiveSensor(RestoreSensor):
             elif self.entity_description.key in (
                 "refill_days",
                 "refill_brushing_time",
-            ):
+            ) and restored_into_coordinator:
                 for key in ("refill_state", "refill_state_raw"):
                     value = last.attributes.get(key)
                     if value is not None and self.coordinator.data.get(key) is None:
@@ -731,6 +769,19 @@ class OralBLiveSensor(RestoreSensor):
 
     @callback
     def _handle_update(self, data: dict[str, Any]) -> None:
+        key = self.entity_description.key
+        observed_fields = self.coordinator.observed_fields
+        if self.entity_description.data_key in observed_fields:
+            self._retained_reading = False
+        if key == "mode":
+            if "mode" in observed_fields and data["mode"] in BRUSHING_MODES:
+                self._last_usable_mode = (
+                    data["mode"], {attr: data[attr] for attr in MODE_ATTRIBUTES}
+                )
+            if self._last_usable_mode is not None and "available_modes" in observed_fields:
+                _, attributes = self._last_usable_mode
+                for attr in ("available_modes", "available_modes_raw"):
+                    attributes[attr] = data[attr]
         if self._restored_snapshot is not None:
             restored_value, restored_attributes = self._restored_snapshot
             if not self._snapshot_superseded(data, restored_value, restored_attributes):
@@ -742,7 +793,11 @@ class OralBLiveSensor(RestoreSensor):
         value = self._native_value(data)
         # Restored session values must not be wiped by a fresh coordinator
         # that has not seen a session yet.
-        if value is None and self.entity_description.restore:
+        if (
+            value is None
+            and self.entity_description.restore
+            and self.entity_description.data_key not in observed_fields
+        ):
             self.async_write_ha_state()
             return
         self._attr_native_value = value
@@ -813,11 +868,7 @@ class OralBLiveSensor(RestoreSensor):
                 "media_content_version": data.get("media_content_version"),
             }
         elif self.entity_description.key == "mode":
-            self._attr_extra_state_attributes = {
-                "mode_raw": data.get("mode_raw"),
-                "available_modes": data.get("available_modes"),
-                "available_modes_raw": data.get("available_modes_raw"),
-            }
+            self._attr_extra_state_attributes = {attr: data[attr] for attr in MODE_ATTRIBUTES}
         elif self.entity_description.key in (
             "number_of_sectors",
             "target_duration",
@@ -889,7 +940,7 @@ class OralBLiveSensor(RestoreSensor):
 
     @property
     def assumed_state(self) -> bool:
-        if self._restored_snapshot is not None:
+        if self._restored_snapshot is not None or self._retained_reading:
             return True
         _available, assumed = resolve_toothbrush_entity_availability(
             self.coordinator.available, self._attr_native_value is not None

@@ -147,6 +147,34 @@ async def _recover(h, raw_record, clock_case="valid", *, clock_offset=0):
     assert not h.client.is_connected
 
 
+def test_ff29_sector_count_is_cleared_between_sessions_and_can_be_filled_on_replay():
+    async def exercise():
+        async with _brush() as h:
+            h.c.data["protocol_version"] = 8
+            now = h.clock.utcnow()
+            rtc = _native_time(now).to_bytes(4, "little")
+            first = bytearray(_record(now - timedelta(minutes=45), 120, FIRST_ID))
+            second = bytearray(_record(now - timedelta(minutes=5), 125, SECOND_ID))
+            first[7] = (first[7] & 0x1F) | (4 << 5)
+            second[7] &= 0x1F
+            assert await h.c._async_apply_session_record(first, rtc) == "new"
+            assert h.c.data["last_session_sectors"] == 4
+            assert await h.c._async_apply_session_record(second, rtc) == "new"
+            assert h.c.data["last_session_sectors"] is None
+            assert h.c.data["last_session_id"] == SECOND_ID
+            count = h.c.data["sessions_today"]
+
+            assert await h.c._async_apply_session_record(first, rtc) == "duplicate"
+            assert h.c.data["last_session_sectors"] is None
+            second[7] |= 6 << 5
+            assert await h.c._async_apply_session_record(second, rtc) == "duplicate"
+            assert h.c.data["last_session_sectors"] == 6
+            assert h.c.data["last_session_duration"] == 125
+            assert h.c.data["sessions_today"] == count
+
+    asyncio.run(exercise())
+
+
 async def _reload(h, restore_order=("last_session", "sessions_today", "battery")):
     """Rebuild the coordinator and restore via the real sensor lifecycle."""
     states = {}
