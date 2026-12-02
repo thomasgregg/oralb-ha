@@ -1,4 +1,4 @@
-# Oral-B Live
+# <img src="custom_components/oralb_live/brand/icon.png" width="40" height="40" alt=""> Oral-B Live
 
 [![Marketplace listed][marketplace-badge]][marketplace-docs] [![Release][release-badge]][release-url]
 
@@ -439,8 +439,7 @@ Oral-B Live.
 
 To update an existing installation, open **Settings → Updates**, install the
 Oral-B Live update, and restart Home Assistant. The current stable release,
-[v0.7.46](releases/v0.7.46.md), restores selected brush readings while the
-brush is asleep after a restart.
+[v0.7.47](releases/v0.7.47.md), introduces the new Oral-B Live icon.
 
 On Home Assistant versions earlier than 2026.11, use HACS to install or update
 **Oral-B Live**, then restart Home Assistant. Marketplace migration is automatic
