@@ -50,6 +50,7 @@ from .const import (
     ADV_IDX_TIME_LO,
     ADV_IDX_TOTAL_SECTORS,
     AWAKE_STATES,
+    BATTERY_DIAGNOSTICS,
     BLE_NOTIFY_TIMEOUT_SECONDS,
     CHAR_AVAILABLE_MODES,
     CHAR_BRUSH_TIME,
@@ -361,6 +362,7 @@ class OralBLiveCoordinator:
         self._pacer_count_from_advertisement = False
         self._pending_battery_runtime_zero = False
         self.observed_fields: set[str] = set()
+        self.last_battery_measurements: dict[str, tuple[int | float, str]] = {}
         self._battery_field_versions: dict[str, int] = {}
         self._charger_session_record: bytes | None = None
         self._charger_session_record_sampled_at: datetime | None = None
@@ -3195,6 +3197,11 @@ class OralBLiveCoordinator:
             )
             if self._pending_battery_runtime_zero:
                 del parsed["battery_time_remaining"]
+        received_at = dt_util.utcnow()
+        for key in BATTERY_DIAGNOSTICS:
+            value = parsed.get(key)
+            if value is not None:
+                self.last_battery_measurements[key] = (value, received_at.isoformat())
         self.data.update(parsed)
         self.observed_fields.update(parsed)
         if self.data.get("protocol_version") == 6:
@@ -3210,7 +3217,7 @@ class OralBLiveCoordinator:
             )
         if "battery" not in parsed:
             return False
-        self.data["battery_updated_at"] = dt_util.utcnow()
+        self.data["battery_updated_at"] = received_at
         self.data["battery_source"] = source or self.data.get("data_source")
         return True
 

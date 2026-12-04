@@ -188,6 +188,15 @@ runtime estimate in place. An explicit unavailable runtime or current clears
 that field. If a notification arrives while a read is pending, the read can
 still supply fields the notification did not report.
 
+For the Last session summary, each accepted FF05 voltage, current and temperature
+carries its own UTC reception time. Both direct GATT and iO Sense passthrough
+use the same decoder. Voltage must be 1–9999 mV and temperature must be
+−40 through 125 °C. Zero or negative current is valid except for the −1 mA
+sentinel. A missing or invalid field preserves its previous valid historical
+value and timestamp. FF29 supplies session-end percentage only and cannot
+refresh these timestamps. Home Assistant restores the pairs as historical
+attributes independently of the session timestamp and live diagnostic entities.
+
 `FF06` is the button characteristic, not pressure. Pressure is `FF0B`; its
 first byte is `0` low, `1` normal or `2` high. A captured protocol-8/9 payload
 also contains a timestamp, force, oscillation-angle word, drive-target word and
@@ -770,7 +779,11 @@ is `sector_1`, raw `3` is `sector_4`, and `0xFF` denotes the configured last
 sector. `0xF0` means that no sector is defined. The three-byte value is
 `[sector, elapsed sector seconds, configured sector count]`. Oral-B Live
 advances this pacer state locally from the `FF26` schedule between reads and
-treats each `FF09` response as an authoritative correction.
+uses each valid `FF09` sector as a progress correction. For the configured
+count, a decoded FF26 schedule takes precedence. An explicitly empty FF26 also
+suppresses the FF09 count hint. Before FF26 is known, a consistent FF09 count
+of 1–7 can replace a cached hint. A count of eight is accepted from FF09 once
+the brush actually reports sector eight.
 
 ## Sustained polling benchmark
 
