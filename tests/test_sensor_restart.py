@@ -676,3 +676,107 @@ def test_timestamped_session_duration_wins_independent_of_restore_order(tmp_path
         assert entities["last_session_duration"].native_value == 125
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("transport", ("direct", "charger"))
+def test_summary_restores_each_battery_sample_without_populating_live_rows(tmp_path, transport):
+    async def exercise():
+        await _previous_run(
+            tmp_path, "last_session", "2026-12-01T10:00:00+00:00",
+            duration_seconds=121, display_face="standard",
+        )
+        brush = _brush(await _home(tmp_path))
+        summary = await _add(brush, "last_session")
+
+        async def sample(wire, when):
+            payload = bytearray.fromhex(wire)
+            with patch.object(coordinator.dt_util, "utcnow", return_value=when):
+                if transport == "direct":
+                    brush._on_notify(SimpleNamespace(uuid=const.CHAR_STATUS_BLOB), payload)
+                else:
+                    await brush._async_apply_charger_passthrough("FF05", payload)
+            await _update(brush)
+
+        first = coordinator.dt_util.utcnow()
+        second = first + timedelta(seconds=5)
+        await sample("50 01 00 a0 0f 00 00 fb", first)
+        await sample("51 02 00 04 10 ff ff", second)
+        await sample("52 00 00 ff ff ff ff 7f", second + timedelta(seconds=5))
+        await sample("53", second + timedelta(seconds=10))
+        assert brush.data["battery_current"] is None
+        await restore_state.RestoreStateData.async_save_persistent_states(brush.hass)
+
+        sleeping = _brush(await _home(tmp_path))
+        restored = await _add(sleeping, "last_session")
+        state = _state(restored)
+        assert state.state == "2026-12-01T10:00:00+00:00"
+        assert state.attributes["duration_seconds"] == 121
+        assert state.attributes["display_face"] == "standard"
+        expected = (
+            ("battery_voltage", 4.1, second),
+            ("battery_current", 0, first),
+            ("battery_temperature", -5, first),
+        )
+        for field, value, when in expected:
+            assert state.attributes[field] == value
+            assert state.attributes[f"{field}_read_at"] == when.isoformat()
+            assert _state(summary).attributes[field] == value
+            assert _state(await _add(sleeping, field)).state == STATE_UNAVAILABLE
+        other = await _add(_brush(sleeping.hass, address=OTHER_ADDRESS), "last_session")
+        assert not any(field in _state(other).attributes for field in const.BATTERY_DIAGNOSTICS)
+
+    asyncio.run(exercise())
+
+
+def test_readings_before_first_session_survive_restart_and_startup_race(tmp_path):
+    async def exercise():
+        brush = _brush(await _home(tmp_path))
+        summary = await _add(brush, "last_session")
+        brush._apply_battery_status(bytes.fromhex("ff 00 00 a0 0f fe ff 00"))
+        await _update(brush)
+        assert _state(summary).state == STATE_UNKNOWN
+        first = _state(summary).attributes
+        await restore_state.RestoreStateData.async_save_persistent_states(brush.hass)
+
+        restarted = _brush(await _home(tmp_path))
+        versions = restarted._battery_field_versions.copy()
+        restarted._apply_battery_status(bytes.fromhex("60 00 00 04 10"))
+        # The delayed read may contribute only fields untouched while it was pending.
+        restarted._apply_battery_status(
+            bytes.fromhex("40 00 00 a0 0f fd ff"), read_versions=versions
+        )
+        result = await _add(restarted, "last_session")
+        attributes = _state(result).attributes
+        assert _state(result).state == STATE_UNKNOWN
+        assert attributes["battery_voltage"] == 4.1
+        assert attributes["battery_current"] == -3
+        assert attributes["battery_temperature"] == 0
+        assert attributes["battery_temperature_read_at"] == first["battery_temperature_read_at"]
+        assert restarted.data["battery_temperature"] is None
+        await restore_state.RestoreStateData.async_save_persistent_states(restarted.hass)
+        again = await _add(_brush(await _home(tmp_path)), "last_session")
+        assert _state(again).attributes == attributes
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("current", "timestamp"), (
+    (12, None), (12, "invalid"), (12, "2026-02-31T12:00:00Z"),
+    (12, "2026-12-01T12:00:00"), (True, "2026-12-01T12:00:00Z"),
+    (-1, "2026-12-01T12:00:00Z"), (32768, "2026-12-01T12:00:00Z"),
+))
+def test_malformed_summary_field_does_not_hide_valid_history(tmp_path, current, timestamp):
+    async def exercise():
+        await _previous_run(
+            tmp_path, "last_session", "2026-02-31T12:00:00Z",
+            battery_current=current, battery_current_read_at=timestamp,
+            battery_voltage=4.0, battery_voltage_read_at="2026-12-01T12:00:00Z",
+        )
+        summary = await _add(_brush(await _home(tmp_path)), "last_session")
+        state = _state(summary)
+        assert state.state == STATE_UNKNOWN
+        assert state.attributes["battery_voltage"] == 4
+        assert "battery_current" not in state.attributes
+        assert "battery_current_read_at" not in state.attributes
+
+    asyncio.run(exercise())

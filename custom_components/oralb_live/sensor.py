@@ -7,6 +7,7 @@ keep working, with additional session, display, battery and brush diagnostics.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from math import isfinite
 from typing import Any
 
@@ -45,6 +46,7 @@ from homeassistant.util.unit_conversion import DurationConverter
 
 from .availability import resolve_toothbrush_entity_availability
 from .const import (
+    BATTERY_DIAGNOSTICS,
     DOMAIN,
     MODES,
     SIGNAL_CHARGER_DISCOVERED,
@@ -59,6 +61,16 @@ from .protocol import oscillation_angle_degrees
 MODE_ATTRIBUTES = ("mode_raw", "available_modes", "available_modes_raw")
 BRUSHING_MODES = frozenset(MODES.values()) - {"off", "settings"}
 RETAINED_READINGS = {"battery", "refill_days", "refill_brushing_time_hours", "ring_color"}
+
+
+def _restore_timestamp(value: Any) -> datetime | None:
+    """Accept only a valid timestamp with an explicit time zone."""
+    if isinstance(value, str):
+        try:
+            value = dt_util.parse_datetime(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, datetime) and value.tzinfo is not None else None
 
 
 @dataclass
@@ -556,7 +568,7 @@ class OralBLiveSensor(RestoreSensor):
         """Restore a native duration or convert a legacy display state."""
         description = self.entity_description
         if description.device_class is SensorDeviceClass.TIMESTAMP:
-            return dt_util.parse_datetime(last.state)
+            return _restore_timestamp(last.state)
         if description.device_class is SensorDeviceClass.DURATION:
             native_unit = description.native_unit_of_measurement
             stored = await self.async_get_last_sensor_data()
@@ -636,6 +648,24 @@ class OralBLiveSensor(RestoreSensor):
             return ModeRestoreData(mode, None, attributes)
         return super().extra_restore_state_data
 
+    def _restore_battery_measurements(self, last: State) -> None:
+        """Restore historical samples separately from session and live state."""
+        for key in BATTERY_DIAGNOSTICS:
+            if key in self.coordinator.last_battery_measurements:
+                continue
+            value = last.attributes.get(key)
+            timestamp = last.attributes.get(f"{key}_read_at")
+            if type(value) not in (int, float) or not isinstance(timestamp, str):
+                continue
+            if key == "battery_voltage":
+                valid = 0 < value < 10
+            elif key == "battery_current":
+                valid = type(value) is int and -32768 <= value <= 32767 and value != -1
+            else:
+                valid = type(value) is int and -40 <= value <= 125
+            if valid and _restore_timestamp(timestamp) is not None:
+                self.coordinator.last_battery_measurements[key] = (value, timestamp)
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         description = self.entity_description
@@ -683,11 +713,8 @@ class OralBLiveSensor(RestoreSensor):
                 )
                 self._retained_reading = description.data_key in RETAINED_READINGS
             if self.entity_description.key == "battery" and restored_into_coordinator:
-                last_read = last.attributes.get("last_read")
-                self.coordinator.data["battery_updated_at"] = (
-                    dt_util.parse_datetime(last_read)
-                    if isinstance(last_read, str)
-                    else last_read
+                self.coordinator.data["battery_updated_at"] = _restore_timestamp(
+                    last.attributes.get("last_read")
                 )
                 self.coordinator.data["battery_source"] = (
                     last.attributes.get("source") or "restored"
@@ -756,7 +783,9 @@ class OralBLiveSensor(RestoreSensor):
                         self.coordinator.data[key] = value
         elif self.entity_description.key == "sessions_today":
             self.coordinator.restore_sessions_today(0, None)
-        if self.entity_description.key == "last_session":
+        if description.key == "last_session":
+            if last is not None:
+                self._restore_battery_measurements(last)
             self.coordinator.complete_last_session_restore()
         self.async_on_remove(
             async_dispatcher_connect(
@@ -796,6 +825,7 @@ class OralBLiveSensor(RestoreSensor):
         if (
             value is None
             and self.entity_description.restore
+            and key != "last_session"
             and self.entity_description.data_key not in observed_fields
         ):
             self.async_write_ha_state()
@@ -823,6 +853,10 @@ class OralBLiveSensor(RestoreSensor):
                 "session_id": data.get("last_session_id"),
                 "source": data.get("last_session_source"),
             }
+            measurements = self.coordinator.last_battery_measurements
+            for field, (measurement, timestamp) in measurements.items():
+                self._attr_extra_state_attributes[field] = measurement
+                self._attr_extra_state_attributes[f"{field}_read_at"] = timestamp
         if self.entity_description.key == "toothbrush_state":
             identity = (
                 data.get("model_name"),

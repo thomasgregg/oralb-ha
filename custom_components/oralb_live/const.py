@@ -9,6 +9,7 @@ MatrixEditor/oralb-io.
 from __future__ import annotations
 
 DOMAIN = "oralb_live"
+BATTERY_DIAGNOSTICS = ("battery_voltage", "battery_current", "battery_temperature")
 
 ORALB_MANUFACTURER_ID = 220  # 0x00DC, Procter & Gamble
 

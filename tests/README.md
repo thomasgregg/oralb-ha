@@ -32,8 +32,14 @@ instances. They cover native and legacy display units, restart with two
 brushes, repeated restarts while asleep, updates during sensor setup, and
 explicit clears. Simulated Bluetooth frames exercise late protocol discovery,
 battery packets without runtime, and fresh pacer observations versus cached
-advertisements. Live session and electrical readings are excluded from restart
-restoration.
+advertisements. The live electrical entities use current-run data.
+
+The same suite covers issue #68 through direct notifications and iO Sense
+passthrough. It checks per-field timestamps, zero and signed samples, a
+short packet, invalid fields, two independent brushes, repeated restarts
+before the first session, and a delayed FF05 read racing with a newer value.
+Malformed saved values and dates are isolated to the affected attribute.
+Session duration and smiley use their existing attributes on the same entity.
 
 ## Issues 53 and 61: passive Bluetooth scanner updates and pacer counts
 

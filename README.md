@@ -219,6 +219,8 @@ replace a saved count. If it disagrees with the number of sectors in the saved
 schedule, **Target duration** waits for a new schedule. Live values such as
 toothbrush state, brushing time, pressure, and pacer progress use Bluetooth data.
 The previous session's smiley is available in **Last session** under `display_face`.
+The same entity restores timestamped battery diagnostics from supported brushes.
+See [Last session battery attributes](#last-session-battery-attributes) for the attribute names and units.
 
 Automations can still read an assumed value. When a fresh reading matters,
 check `assumed_state` as well as the sensor value. An installation without a
@@ -266,7 +268,7 @@ reconciliation.
 | Battery | Brush battery percentage |
 | Battery diagnostics | Estimated brushing runtime remaining on the current charge, voltage, signed current and temperature where supported |
 | Brush-head diagnostics | Estimated calendar days and active brushing hours remaining where supported |
-| Last session | Timestamp plus complete session attributes |
+| Last session | Start time of the latest completed session, its recorded details, and the most recent supported battery diagnostics |
 | Last session duration | Duration of the latest session |
 | Sessions today | Daily session counter, retained across restarts |
 
@@ -390,6 +392,28 @@ its existing compatibility. Protocol 6 uses the local session summary while
 its retained layout is being mapped. In [v0.7.44b1](releases/v0.7.44b1.md), an
 incomplete `FF29`/`FF22` capture can retry during a later quiet connection
 window. Fresh `FF05` battery data updates independently.
+
+#### Last session battery attributes
+
+**Last session** keeps the last valid value for each battery diagnostic the brush
+reports. These attributes work even with the individual diagnostic entities disabled.
+The entity state is the start time of the latest completed session. Its
+`duration_seconds` and `display_face` belong to that session. Battery diagnostics can
+arrive at any time, including before the first session, when the entity state is
+still `unknown`.
+
+| Attribute | Unit | Time Home Assistant received that reading (UTC) |
+| --- | --- | --- |
+| `battery_voltage` | V | `battery_voltage_read_at` |
+| `battery_current` | mA (signed) | `battery_current_read_at` |
+| `battery_temperature` | °C | `battery_temperature_read_at` |
+
+A percentage-only update leaves all three timestamps alone. A partial packet
+updates only the valid fields it carries. The summary keeps an earlier valid
+current if the brush later reports current unavailable. A missing attribute
+means no valid sample was saved for that field. After an upgrade, each field
+first appears when the brush sends it. On subsequent restarts, the saved
+values and their original timestamps are available while the brush sleeps.
 
 ### iO Sense Charger device
 
