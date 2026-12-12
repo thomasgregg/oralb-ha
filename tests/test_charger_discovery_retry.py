@@ -540,17 +540,28 @@ def test_matched_charger_keeps_existing_reconnect_policy():
     asyncio.run(exercise())
 
 
-def test_reported_restart_restores_live_brushing_over_weak_shared_proxy():
+@pytest.mark.parametrize("frozen", [False, True])
+def test_reported_restart_restores_live_brushing_over_weak_shared_proxy(frozen):
     async def exercise():
         async with radio() as r:
             r.proxy_slots = 1
             r.response_delay = 0.85
             r.brush_status[OWN] = 4  # A running handle connected to its charger.
+            timer_samples = []
+
+            def timer():
+                # Join an existing run at 37 seconds, or keep replaying that
+                # same stale value while the handle remains in the menu.
+                elapsed = int(r.elapsed - timer_samples[0][0]) if timer_samples else 0
+                seconds = 37 if frozen else 37 + elapsed
+                timer_samples.append((r.elapsed, seconds))
+                return bytes(divmod(seconds, 60))
+
             r.brush_values.update(
                 {
                     (OWN, "FF05"): b"\x47",
                     (OWN, "FF07"): b"\x01",
-                    (OWN, "FF08"): b"\x00\x25",
+                    (OWN, "FF08"): timer,
                     (OWN, "FF09"): b"\x02\x05\x04",
                     (OWN, "FF0B"): b"\x02",
                 }
@@ -571,7 +582,14 @@ def test_reported_restart_restores_live_brushing_over_weak_shared_proxy():
             assert r.h.c.data["state"] == "running"
             assert r.h.c.data["data_source"] == const.DATA_SOURCE_CHARGER
             assert r.h.c.data["live"]
-            assert r.h.c.data["time"] >= 37
+            assert len(timer_samples) >= 2
+            if frozen:
+                # The locally advancing clock must not jump to a duplicate.
+                assert 0 < r.h.c.data["time"] < 37
+                assert r.h.c._session_max_time == 0
+            else:
+                assert r.h.c.data["time"] >= 37
+                assert r.h.c._session_max_time == timer_samples[-1][1] > 37
             assert r.h.c.data["sector"] == "sector_3"
             assert r.h.c.data["pressure"] == "high"
             assert r.h.c.data["battery"] == 71
