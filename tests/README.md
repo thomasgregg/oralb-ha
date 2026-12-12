@@ -285,3 +285,18 @@ the receiving proxy, the time of each physical start and stop, and when
 Last session changes. Check whether a later retained result corrected the
 local estimate. A simulation cannot establish radio reliability or how long
 a particular firmware keeps forwarding values after the motor stops.
+
+### Pickup, reload and session boundaries
+
+Run `python -m pytest -q tests/test_session_boundaries.py tests/test_sensor_restart.py`.
+
+- Lift the handle during post-session reads, just before release and after
+  disconnection. Check client reuse, quiet replies and provisional menu status.
+- Replay a missed stop in direct mode and scanner fallback with and without
+  an unavailable callback. Keep a working direct owner through scanner loss.
+- Resume at 12, 18 and 19.9 seconds. Compare a continuing timer with a reset
+  when the confirming sample falls on either side of the original deadline.
+- Remove and restore Home Assistant sensors during the pause grace. Check the
+  session timestamp, duration and count with and without a menu wake.
+- Join up to 135 seconds into a session. Replay its retained record twice
+  and check local date changes in UTC, Berlin and New York.

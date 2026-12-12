@@ -822,7 +822,7 @@ derived two-read timings are:
 ### Live bridge timing
 
 The measurements above describe hardware benchmarks. The following policy
-applies to [v0.7.50b3](../releases/v0.7.50b3.md). A confirmed stream targets
+applies to [v0.7.50b4](../releases/v0.7.50b4.md). A confirmed stream targets
 one cycle per second. Each cycle requests pressure (`FF0B`) and at most one
 auxiliary value. A slow pair of requests stretches the cycle. No requests
 overlap and the bridge never adds a third read to catch up. Motion (`FF0D`)
@@ -866,7 +866,15 @@ Reads use the request start time so an old reply cannot clear a newer
 menu. Neither `not_connected` nor `SESSION_STATUS=inactive` proves docking.
 A verified transition from charging to connected without charging clears
 a stale charging display. A subsequent `FF04=8` can restore the menu if
-Home Assistant deduplicated the handle advertisement.
+Home Assistant deduplicated the handle advertisement. A native charging
+report can establish the dock timestamp even without a handle broadcast.
+
+A new active edge during the three-second release window triggers a status
+check on the verified client. The bridge finishes an in-flight request,
+skips remaining optional stop reads and cancels release before checking
+fresh status. Prior motor status cannot confirm this pickup. A quiet
+reply releases the client. A pickup during connection cleanup can trigger
+a new connection once cleanup finishes.
 
 While `pre_run` remains provisional, fresh handle evidence can still start
 or end a passive session. Once the bridge confirms brushing, it owns
@@ -974,7 +982,14 @@ newer session's recovery request.
 
 The live stream constructs the local HA session. Once its logical stop is
 finalized, a later `FF29` record is matched to it and refines it without
-increasing `sessions_today` twice.
+increasing `sessions_today` twice. When joining without an observed start,
+the first valid bridge timer estimates the start relative to the read
+time. A confirmed rollback also corrects the estimate. A resumed session
+keeps its predecessor's start. The matching window stays at two minutes.
+When an authoritative correction crosses local midnight, only the matching
+session changes the current day's count. A duplicate record does not move it
+again. Before a config entry reload, the coordinator publishes a stopped
+session while the sensors can still save it for restoration.
 
 A physical stop opens a 20-second pause window. Two advancing timer
 samples can confirm continuation. A coherent reset, including one first
@@ -988,10 +1003,19 @@ three early attempts alongside pressure. When the deadline falls during
 those attempts, only history waits for the remaining attempts. Missing
 replies consume the same budget. With insufficient evidence at expiry the
 fragments can count separately. The bridge adds no sleep or extra request
-to the cycle. In v0.7.44b1, if the passive stop is missed,
-a confirmed session can end at its last observed sample after advertisements go unavailable beyond
-the pause grace. If availability never changes, a near-zero timer followed by
-forward progress after a gap can identify the next session. For menu-only
+to the cycle.
+
+For direct and passive streams, the first stop is published on schedule.
+If motor activity resumed before expiry, the existing two-minute recovery
+window allows an advancing timer pair to reconnect that active fragment to
+its counted predecessor. A restart after expiry gets no such extension.
+There is no polling or additional sleep for this check.
+
+After a missed stop, a confirmed session can end at the last motor sample
+when the brush goes unavailable beyond the pause grace and no live owner
+remains. This applies to direct notifications and scanner fallback. If
+availability never changes, a near-zero timer followed by forward progress
+after a gap can identify the next session. For menu-only
 advertisements, sector samples count after the brush timer confirms movement.
 
 `FF29` belongs to the brush and retains its latest summary. It is not a dump

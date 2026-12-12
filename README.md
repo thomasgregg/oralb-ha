@@ -233,6 +233,12 @@ has stopped before the handle reports a state. The state can briefly be
 unknown. Fresh running evidence takes effect immediately, even during the
 charger's preliminary checks.
 
+In [v0.7.50b4](releases/v0.7.50b4.md), docking confirmed by iO Sense alone
+also lets the next pickup clear the charging display. If you lift the brush
+again while the charger connection is closing, Oral-B Live finishes any
+Bluetooth request already in progress and checks the handle on the same
+connection. A pickup alone still does not count as brushing.
+
 Some handles keep showing the menu while the timer advances. The
 integration protects those observations from expiry. For automations,
 check `assumed_state` before using retained values. A reachable charger
@@ -270,9 +276,20 @@ stream. A 20-second pause window lets a continuing brush timer keep one
 logical session. A confirmed timer reset starts a separate session. If the
 motor resumes just before the deadline, history can wait for the remaining
 timer replies from up to three early reads. Live updates continue throughout.
-When too many replies are lost, a continuation can still appear as two
-sessions. Sessions today uses the Home Assistant local date and resets
-at local midnight.
+In direct mode and with passive advertisements, the first stop can appear
+in Last session at 20 seconds. If the motor restarted inside the window,
+advancing timer readings can still link the fragments and update that same
+session after the final stop. With too few readings, a continuation can
+still appear as two sessions.
+
+Reloading the integration while the brush is stopped preserves a completed
+session even during the pause window. After a lost direct connection, the
+last motor observation can close a session if the brush goes unavailable.
+A timer reset followed by progress after a gap also identifies a new run.
+
+Sessions today uses the Home Assistant local date of the start and resets
+at local midnight. If a matching retained record moves that start across
+midnight, the count is corrected for the current day.
 
 In [v0.7.44b1](releases/v0.7.44b1.md), when HA misses a passive stop, it can
 end a confirmed session at the last observed brushing sample. A near-zero timer
@@ -420,7 +437,9 @@ allow a fresh capability check. Battery and retained-session reads continue
 independently.
 
 If Home Assistant first sees a running brush partway through a session, its
-advertised timer is used to estimate the original start. Retained recovery
+advertised timer is used to estimate the original start. When iO Sense
+joins a run already in progress, its first valid brush timer also dates the
+start, accounting for time spent waiting for that reading. Retained recovery
 needs a usable brush clock to date an unfamiliar record. Until then, the
 observed session and count are preserved and recovery can retry; fresh battery
 reads still update independently. Recent recovered record identities survive

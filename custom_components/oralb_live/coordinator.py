@@ -548,7 +548,7 @@ class OralBLiveCoordinator:
             self._dock_sample = sample
         self._expired_menu_sample = None
         seconds = _decode_time(payload[ADV_IDX_TIME_HI], payload[ADV_IDX_TIME_LO])
-        if payload[ADV_IDX_TIME_LO] >= 60 or seconds > MAX_SESSION_SECONDS:
+        if seconds > MAX_SESSION_SECONDS:
             # Keep the state edge even when its timer bytes are unusable.
             seconds = self._session_max_time if self._session_active else 0
         expired, self._expired_menu_timer = self._expired_menu_timer, None
@@ -1113,14 +1113,16 @@ class OralBLiveCoordinator:
             self._mark_direct_sample(uuid)
         if uuid == CHAR_BRUSH_TIME and len(payload) >= 2:
             seconds = _decode_time(payload[0], payload[1])
-            if payload[1] >= 60 or seconds > MAX_SESSION_SECONDS:
+            # Preserve the direct path's existing minute carry handling.
+            # An out-of-range timer must not poison the maximum at stop.
+            if seconds > MAX_SESSION_SECONDS:
                 return
             if self._session_active:
                 if self._hold_if_timer_reset(RUNNING_STATE, seconds):
                     return
                 self._last_motor_sample_at = self._last_activity
             self.data["time"] = seconds
-            if self._direct_state_seen and self._unconfirmed_menu():
+            if payload[1] < 60 and self._direct_state_seen and self._unconfirmed_menu():
                 if self._direct_menu_seconds is not None and seconds > self._direct_menu_seconds:
                     self._menu_sample = time.monotonic()
                     self._arm_menu_timer()

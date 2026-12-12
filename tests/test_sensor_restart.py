@@ -819,7 +819,8 @@ def test_reload_during_pause_snapshots_stopped_session(tmp_path, with_menu):
         replacement = _brush(hass)
         for key in keys:
             await _add(replacement, key)
-        assert replacement.data["last_session_start"] == started
+        # Core serializes timestamp sensor states at whole-second precision.
+        assert replacement.data["last_session_start"] == started.replace(microsecond=0)
         assert replacement.data["last_session_duration"] == 60
         assert replacement.data["sessions_today"] == 1
 

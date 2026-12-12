@@ -81,7 +81,7 @@ def test_charger_only_dock_allows_the_next_pickup(handle_dock):
                 await r.advance(1)
             await r.h._feed(8)
             r.brush_status[OWN] = 4
-            r.brush_values[OWN, "FF08"] = b"\x00\x1e"
+            r.brush_values[OWN, "FF08"] = b"\x00\x01"
             r.advert(OWN, bits=0x48)
             await r.advance(2)
             r.brush_status[OWN] = 3
@@ -110,7 +110,7 @@ def _notify(c, uuid, *values):
 def _send(h, direct, state, seconds):
     c = h.c
     if direct:
-        if state == 3 and c.data["state_raw"] != 3:
+        if state == 3 and (not c._direct_state_seen or c.data["state_raw"] != 3):
             _notify(c, const.CHAR_STATE, 3)
         _notify(c, const.CHAR_BRUSH_TIME, *divmod(seconds, 60))
         if state != 3:
