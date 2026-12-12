@@ -823,7 +823,7 @@ derived two-read timings are:
 ### Live bridge timing
 
 The measurements above describe hardware benchmarks. The following policy
-applies to [v0.7.50b5](../releases/v0.7.50b5.md). A confirmed stream targets
+applies to [v0.7.50](../releases/v0.7.50.md). A confirmed stream targets
 one cycle per second. Each cycle requests pressure (`FF0B`) and at most one
 auxiliary value. A slow pair of requests stretches the cycle. No requests
 overlap and the bridge never adds a third read to catch up. Motion (`FF0D`)

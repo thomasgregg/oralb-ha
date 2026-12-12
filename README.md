@@ -91,7 +91,7 @@ The display advances locally between brush readings. A slow Bluetooth
 proxy can stretch each cycle, and very short changes can fall between
 samples. A suspicious timer reading never blocks a fresh sector update.
 
-In [v0.7.50b3](releases/v0.7.50b3.md), if the first sector reading says
+If the first sector reading says
 `no_sector` on a normal start, the bridge uses an early slot to try again.
 This helps capture the first interval on slow proxies. Repeating the same
 implausibly high timer value no longer confirms a jump in brushing time.
@@ -221,7 +221,7 @@ operation, readings retained while the brush is unreachable are marked with
 
 ### Picking up and docking the brush
 
-In [v0.7.50b2](releases/v0.7.50b2.md), picking up the handle and opening
+Picking up the handle and opening
 `selection_menu` alone adds no session. A fresh charging signal from the
 handle or its verified iO Sense clears an unconfirmed menu. If the brush
 goes silent, the menu expires after 90 seconds. Home Assistant then shows
@@ -233,7 +233,7 @@ has stopped before the handle reports a state. The state can briefly be
 unknown. Fresh running evidence takes effect immediately, even during the
 charger's preliminary checks.
 
-In [v0.7.50b5](releases/v0.7.50b5.md), the paired iO Sense can confirm
+The paired iO Sense can confirm
 charging after the motor goes idle, even if the handle sends no further
 broadcast. The next pickup clears the charging display. If you lift the brush
 again while the charger connection is closing, Oral-B Live finishes any
@@ -883,7 +883,7 @@ debug log covering the failure. For an iO Sense timing or mode issue,
 enable debug logging for Oral-B Live before pickup. Include the time and
 time zone, observed mode, expected routine and the short log surrounding
 the event. Redact Bluetooth addresses and any personal details before
-posting. The beta logs bridge status and selected timer, mode and pacer
+posting. Oral-B Live logs bridge status and selected timer, mode and pacer
 samples at debug level.
 
 ### Entities remain unavailable
