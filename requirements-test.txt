@@ -7,3 +7,5 @@ pytest>=9,<10
 # Assistant can install the USB integration's optional dependencies.
 aiousbwatcher==1.1.2
 serialx==1.15.1
+# USB discovery imports the Supervisor API for serial port ownership.
+aiohasupervisor==0.11.0
