@@ -625,9 +625,10 @@ one active charger-managed session. `FF2B` was confirmed later in a separate
 post-session hardware test. Together they prove feature breadth, but the bridge
 is polled request/response rather than a notification-rate stream.
 
-In production the charger bridge reads `FF05` at session start and then every
-30 seconds in place of one alternating timer/pacer request. When native session
-state first changes to idle, `FF05` is also the first immediate passthrough
+The live bridge schedules `FF05` after the initial timer, mode, sector and
+status checks on a normal start. It uses a 30-cycle repeat during sustained
+brushing. See [live bridge timing](#live-bridge-timing) for exceptions.
+When native state first changes to idle, `FF05` is the first passthrough
 read, before the charger disconnect delay. This matters because tested charger
 firmware stops forwarding brush reads shortly after it releases the private
 brush connection. Home Assistant retains the last valid percentage across
@@ -815,44 +816,78 @@ derived two-read timings are:
 | pressure + timer | 655.522 ms | 779.035 ms | 894.694 ms |
 | pressure + zone | 662.129 ms | 808.012 ms | 899.585 ms |
 
-Oral-B Live therefore uses a strict two-read schedule: pressure on every
-one-second tick and one auxiliary value. Battery, mode, pacer configuration and
-brush-head remainder occupy the first auxiliary slots; timer and pacer sector
-then alternate, with battery refreshed periodically and `BRUSH_STATUS` taking
-one auxiliary slot every five ticks. A separate local 1 Hz
-ticker advances the displayed timer, pacer sector and elapsed sector time
-independently of BLE request latency; `FF08` and `FF09` remain the authoritative
-correction anchors. `FF0D` is not polled by the shipped integration because a
-third serial request can delay the live pressure/card path. Charger-native
-brush state is checked periodically to provide an explicit stop signal.
+### Live bridge timing
 
-### Menu and bridge timing in v0.7.50b1
+The measurements above describe hardware benchmarks. The following policy
+applies to [v0.7.50b2](../releases/v0.7.50b2.md). A confirmed stream targets
+one cycle per second. Each cycle requests pressure (`FF0B`) and at most one
+auxiliary value. A slow pair of requests stretches the cycle. No requests
+overlap and the bridge never adds a third read to catch up. Motion (`FF0D`)
+stays outside the live loop.
 
-The handle's state 8 starts a provisional menu. A verified charger can
-clear it with a newer charging advertisement (bit `0x10`) or a native
-`BRUSH_STATUS=charging` read started after the menu sample. A direct handle
-charging advertisement also wins during provisional `pre_run`. Neither
-`not_connected` nor `SESSION_STATUS=inactive` proves that a handle is docked.
-An unconfirmed menu expires 90 seconds after the last menu observation.
-Expiry clears the displayed state without issuing a sync or counting a
-session. A later summary with matching elapsed time can still recover
-a missed start after Home Assistant deduplicates a repeated advertisement.
+Cycle numbers start at zero after confirmation and any continuation reads.
+Provisional polling does not consume startup slots.
 
-The confirmed stream has its own startup counter. Provisional polls and
-early continuation reads leave the first four auxiliary slots available
-for FF05, FF07, FF26 and FF2D. FF07 is checked again at confirmed tick 8
-and every 30 ticks thereafter. Missing or unusable replies also use tick 6
-and every tenth tick thereafter until a usable mode arrives. Pressure
-keeps its own slot. Tick duration depends on Bluetooth latency.
+| Reading | Scheduled cycles |
+| --- | --- |
+| Timer `FF08` | 0, 5, 9, 14 and 17 during startup |
+| Mode `FF07` | 1 and 11, then 40 and every 30 cycles. An unconfirmed mode also gets 20 and 30 in each 30-cycle repeat. |
+| Sector `FF09` | 2, 7, 10, 12 and 15 during startup |
+| Native `BRUSH_STATUS` | 3 and every 5 cycles thereafter |
+| Battery `FF05` | 4, then 34 and every 30 cycles |
+| Pacer schedule `FF26` | 6 |
+| Brush-head remainder `FF2D` | 16 |
 
-Within a confirmed bridge run, a timer below the last native maximum
-cannot rewind the display. Pacer corrections wait for timer recovery.
-A backward sector needs corroboration, and a count hint cannot contradict
-sectors already observed. A confirmed FF26 schedule retains priority.
-After a stop, the existing 20-second pause window and native timer
-progress distinguish a continuation from a reset. The display holds the
-previous timer while that decision is pending. A matching FF29 record
-can refine the locally reconstructed result.
+From cycle 19, timer and sector share the remaining slots in a repeating
+30-cycle schedule. Mode is rechecked even after a valid first reply because
+the handle can initially report the previous mode. A missing or unusable
+first sector response on a normal start moves a sector retry to cycle 4,
+battery to 6 and pacer configuration to 12. On a reconnect that already
+used timer attempts, battery and timer swap cycles 0 and 4 and the extra
+sector retry is omitted. See [polling.py](../custom_components/oralb_live/polling.py).
+
+A separate 1 Hz ticker advances the display between native readings.
+The existing 1.5-second request deadline covers writes and reply together.
+The live watchdog checks for 15 seconds without responses. The idle
+disconnect delay remains 3 seconds. These limits do not delay publication
+of a valid response.
+
+### Menu, pickup and docking
+
+Handle state 8 starts a provisional menu. A newer verified charger
+advertisement with charging bit `0x10`, native `BRUSH_STATUS=charging`,
+forwarded `FF04=4` or a handle charging advertisement can resolve it.
+Reads use the request start time so an old reply cannot clear a newer
+menu. Neither `not_connected` nor `SESSION_STATUS=inactive` proves docking.
+A verified transition from charging to connected without charging clears
+a stale charging display. A subsequent `FF04=8` can restore the menu if
+Home Assistant deduplicated the handle advertisement.
+
+While `pre_run` remains provisional, fresh handle evidence can still start
+or end a passive session. Once the bridge confirms brushing, it owns
+live state. A menu without further evidence expires after 90 seconds.
+Advancing direct timer notifications refresh that deadline. Expiry clears
+the display without starting a sync or adding a session. A later verified
+charging report can resolve the unknown state. A later summary with
+matching elapsed time can still recover a missed start.
+
+### Timer and sector validation
+
+The two validators in [validation.py](../custom_components/oralb_live/validation.py)
+keep separate evidence for each stream. A timer rollback or advance beyond
+elapsed monotonic time plus five seconds needs corroboration. A consistent
+next reading corrects the anchor, and a repeated high value can confirm a
+forward jump. A normal sample on the original timeline clears the anomaly.
+When the start is unknown, the first timer can legitimately be high. A
+bad first reading may briefly appear until subsequent progress corrects it.
+
+A backward sector needs a second consistent observation. The reference is
+the last accepted sector, even after a correction. An empty `0xF0` placeholder
+cannot erase a confirmed sector. A count hint cannot contradict sectors
+already seen, and a decoded `FF26` schedule retains priority. A held timer
+or pending session decision never blocks a valid sector. Only observed
+sectors contribute to the local history count. Missing an entire interval
+can leave that count low until a matching `FF29` arrives.
 
 ## Retained session summary (`FF29`)
 
@@ -927,16 +962,19 @@ The live stream constructs the local HA session. Once its logical stop is
 finalized, a later `FF29` record is matched to it and refines it without
 increasing `sessions_today` twice.
 
-A quiet motor edge is provisional for 20 seconds because the handle can enter
-`idle` during a temporary pause without resetting `FF08`. A resume is merged
-when authoritative timer samples continue forward; a coherent reset near zero
-starts a new logical session. Sectors, pressure summaries and the original
-start are retained across merged fragments, while an interim display face is
-discarded. Charger-mode extrapolated ticks are display-only and never decide
-this boundary or add time to the stored duration. A charger stream returning
-during pause grace gives the native timer up to three early attempts to provide two advancing samples, then
-continues its normal startup reads. This preserves the two-read cadence and
-allows a lost reply on a slow link. In v0.7.44b1, if the passive stop is missed,
+A physical stop opens a 20-second pause window. Two advancing timer
+samples can confirm continuation. A coherent reset, including one first
+seen several seconds into a new bridge session, can establish a new session.
+Merged fragments retain the original start, sectors and pressure summaries.
+The interim display face is discarded. Display ticks never prove continuity
+or add to the stored duration.
+
+If the motor resumes inside the window, the bridge gives `FF08` up to
+three early attempts alongside pressure. When the deadline falls during
+those attempts, only history waits for the remaining attempts. Missing
+replies consume the same budget. With insufficient evidence at expiry the
+fragments can count separately. The bridge adds no sleep or extra request
+to the cycle. In v0.7.44b1, if the passive stop is missed,
 a confirmed session can end at its last observed sample after advertisements go unavailable beyond
 the pause grace. If availability never changes, a near-zero timer followed by
 forward progress after a gap can identify the next session. For menu-only
@@ -1029,7 +1067,10 @@ For that reason Oral-B Live:
 | Component | Responsibility |
 | --- | --- |
 | `charger_protocol.py` | pure advertisement, native packet and passthrough decoders/builders |
-| `charger.py` | automatic pairing, connection lifecycle, serial request scheduler and charger diagnostics |
+| `charger.py` | pairing, connection ownership, serial requests and charger diagnostics |
+| `polling.py` | startup, reconnect and steady live read order |
+| `validation.py` | independent timer and sector checks for each bridge stream |
+| `tests/test_bridge_timing.py` | proxy latency, read budgets, dropped replies, docking and pause boundaries |
 | `protocol.py` | pure toothbrush payload decoders including exact `FF29` and zero-based `FF09` pacer sectors |
 | `coordinator.py` | source selection, live state, timer/pacer extrapolation, sampled pressure tracking and retained-session reconciliation |
 | `sensor.py` | toothbrush entities plus a separate matched iO Sense device |

@@ -67,6 +67,7 @@ from .const import (
     CHAR_STATE,
     CHAR_STATUS_BLOB,
     CONNECT_RETRIES,
+    CHARGER_CONTINUATION_TIMER_ATTEMPTS,
     CONNECTION_MODE_CHARGER,
     CONNECTION_MODE_LIVE,
     DATA_SOURCE_ADVERTISEMENT,
@@ -134,6 +135,7 @@ from .protocol import (
     parse_refill_remainder,
     parse_ring_color,
 )
+from .validation import SectorValidator, TimerValidator
 
 _LOGGER = logging.getLogger(__name__)
 _SESSION_SYNC_RESOLVED_RESULTS = frozenset(("new", "unsupported"))
@@ -264,8 +266,14 @@ class OralBLiveCoordinator:
         self._dock_sample: float | None = None
         self._charger_state_fresh: bool | None = None
         self._bridge_mode_pending = False
-        self._bridge_timer_suspect = False
-        self._bridge_sector_candidate: tuple[int, int] | None = None
+        self._bridge_timer = TimerValidator()
+        self._bridge_sector = SectorValidator()
+        self._continuation_reads = 0
+        self._continuation_overdue = False
+        self._bridge_resumed_at: float | None = None
+        self._pickup_sample: float | None = None
+        self._expired_menu_sample: float | None = None
+        self._direct_menu_seconds: int | None = None
         self._advertisement_available = False
         self._direct_available = False
         self._client: BleakClientWithServiceCache | None = None
@@ -515,27 +523,22 @@ class OralBLiveCoordinator:
         if self._menu_sample is not None and sample < self._menu_sample:
             self._push()
             return
-        # A provisional bridge can hide the only charging frame a handle sends.
-        if (
-            track_session and state_raw == 8 and self.charger
-            and self.charger.session_running and self._unconfirmed_menu()
-        ):
-            self._menu_sample = sample
-            self._arm_menu_timer()
-        if (
-            track_session and state_raw == 4 and self.charger
-            and self.charger.session_running and self._menu_sample is not None
-        ):
-            self._settle_menu(sample, DATA_SOURCE_ADVERTISEMENT)
-        # A delayed advertisement can report a stale state while the direct
-        # connection or charger bridge is supplying live brushing data.
-        if (
-            self._direct_state_seen
-            or self.data["live"]
-            or (self.charger and self.charger.session_running)
+        if self._pickup_sample is not None and sample < self._pickup_sample:
+            self._push()
+            return
+        if self._expired_menu_sample is not None and sample < self._expired_menu_sample:
+            self._push()
+            return
+        # A provisional pre_run can outlive pickup, docking or the first motor
+        # frame. Only a confirmed owner supersedes fresh handle evidence.
+        if self._direct_state_seen or self.data["live"] or (
+            self.charger and self.charger.confirmed
         ):
             self._push()
             return
+        if state_raw == 4:
+            self._dock_sample = sample
+        self._expired_menu_sample = None
         seconds = _decode_time(payload[ADV_IDX_TIME_HI], payload[ADV_IDX_TIME_LO])
         expired, self._expired_menu_timer = self._expired_menu_timer, None
         if (
@@ -631,8 +634,10 @@ class OralBLiveCoordinator:
     def _expire_menu(self, sample: float) -> None:
         if sample != self._menu_sample or not self._unconfirmed_menu():
             return
+        self._direct_menu_seconds = None
         if self._session_active and self._session_timer_baseline is not None:
             self._expired_menu_timer = (sample, self._session_timer_baseline)
+        self._expired_menu_sample = sample
         self._cancel_menu_timer()
         self._discard_unconfirmed_session()
         self.data.update(
@@ -642,12 +647,55 @@ class OralBLiveCoordinator:
         _LOGGER.debug("%s: expired unconfirmed selection menu", self.name)
         self._push()
 
-    def _settle_menu(self, sample: float, source: str) -> None:
-        """Accept only docking evidence newer than this particular menu wake."""
+    def _observe_pickup(self, sample: float) -> None:
+        """A verified charging-to-connected edge invalidates stale charging."""
         if (
-            self._menu_sample is None or sample < self._menu_sample
-            or not self._unconfirmed_menu() or self._direct_state_seen
-            or self.data["live"]
+            self.data["state_raw"] != 4 or self._dock_sample is None
+            or sample <= self._dock_sample or self._stopping
+            or self._direct_state_seen or self.data["live"]
+        ):
+            return
+        # The handle can repeat its previous menu advertisement verbatim.
+        # Wait for actual state evidence instead of guessing menu or motor.
+        self._pickup_sample = sample
+        self._charger_state_fresh = False
+        self.data.update(state=None, state_raw=None)
+        self._push()
+
+    def _observe_bridge_menu(self, raw: int, sample: float) -> None:
+        """Handle a verified provisional FF04, including a deduplicated pickup."""
+        if raw == 4:
+            self._settle_menu(sample, DATA_SOURCE_CHARGER)
+        elif (
+            raw == 8 and self._pickup_sample is not None
+            and sample >= self._pickup_sample
+            and not self._stopping and not self._direct_state_seen
+            and not self.data["live"]
+        ):
+            self._menu_sample = sample
+            self.data["data_source"] = DATA_SOURCE_CHARGER
+            self._apply_state(8)
+            self._charger_state_fresh = True
+            self._push()
+
+    def _settle_menu(self, sample: float, source: str) -> None:
+        """A fresh dock report can still resolve an expired, unknown menu."""
+        wake = self._menu_sample
+        if self.data["state_raw"] is None:
+            wake = self._expired_menu_sample
+            if wake is None:
+                wake = self._pickup_sample
+        elif not self._unconfirmed_menu():
+            if (
+                self.data["state_raw"] == 4 and self._dock_sample is not None
+                and sample > self._dock_sample and not self._stopping
+            ):
+                self._dock_sample = sample
+            return
+        if (
+            wake is None or sample < wake or self._stopping
+            or self._direct_state_seen or self.data["live"]
+            or (self.charger and self.charger.confirmed)
         ):
             return
         self._discard_unconfirmed_session()
@@ -1057,6 +1105,13 @@ class OralBLiveCoordinator:
             self._mark_direct_sample(uuid)
         if uuid == CHAR_BRUSH_TIME and len(payload) >= 2:
             self.data["time"] = _decode_time(payload[0], payload[1])
+            if self._direct_state_seen and self._unconfirmed_menu():
+                seconds = self.data["time"]
+                if payload[1] < 60 and seconds <= MAX_SESSION_SECONDS:
+                    if self._direct_menu_seconds is not None and seconds > self._direct_menu_seconds:
+                        self._menu_sample = time.monotonic()
+                        self._arm_menu_timer()
+                    self._direct_menu_seconds = seconds
             self._track_session_time(self.data["time"], confirm_session=True)
             self._update_pacer_progress()
         elif uuid == CHAR_STATE and payload:
@@ -1110,23 +1165,48 @@ class OralBLiveCoordinator:
     @property
     def charger_continuation_pending(self) -> bool:
         """Return whether a resumed stream still needs native timer evidence."""
-        return self._session_active and self._pending_session is not None
+        return (
+            self._session_active and self._pending_session is not None
+            and self._continuation_reads < CHARGER_CONTINUATION_TIMER_ATTEMPTS
+        )
+
+    def _continuation_read_finished(self) -> None:
+        """Count attempts, including missing packets, against the existing budget."""
+        self._continuation_reads += 1
+        if self._continuation_overdue and not self.charger_continuation_pending:
+            self._continuation_overdue = False
+            self._finalize_pending_session()
 
     def _charger_session_started(self, *, confirmed: bool = False) -> None:
         """Start session tracking from charger-native state."""
         self.data["data_source"] = DATA_SOURCE_CHARGER
         self.data["live"] = True
-        # A reconnect must not publish a synthetic zero before the two
-        # continuation samples decide whether this is a new brushing session.
-        if self._pending_session is None:
-            self.data["time"] = 0
-        self.data["sector"] = "no_sector"
-        self.data["sector_timer"] = 0
-        self._charger_timer_anchor = (0, time.monotonic())
-        self._pacer_anchor = None
+        # Keep ticking from the predecessor until native evidence arrives.
+        # Neither the displayed estimate nor its ticks enter session history.
+        pending = self._pending_session
+        takeover = self._session_active and self._session_confirmed
+        fresh_menu = self.data["state_raw"] == 8 and not takeover and pending is None
+        now = time.monotonic()
+        self._bridge_resumed_at = now if pending else None
+        seconds = (self.data.get("time") or 0) if pending or takeover else 0
+        self.data["time"] = seconds
+        if not takeover:
+            self.data["sector"] = "no_sector"
+            self.data["sector_timer"] = 0
+            self._pacer_anchor = None
+        self._charger_timer_anchor = (seconds, now)
         self._apply_state(RUNNING_STATE, confirm_session=confirmed)
-        self._bridge_timer_suspect = False
-        self._bridge_sector_candidate = None
+        # Without a known start this may be a late join. Accept its first
+        # native timer immediately, even when already minutes into the run.
+        baseline = (seconds, now) if fresh_menu or takeover else None
+        if pending:
+            # Even a continuing timer cannot have advanced by more than
+            # the pause window. Lower reset samples go to the tracker below.
+            baseline = (pending.duration, now - self._session_pause_grace_seconds)
+        self._bridge_timer = TimerValidator(accepted=baseline)
+        self._bridge_sector = SectorValidator()
+        self._continuation_reads = 0
+        self._continuation_overdue = False
         self._bridge_mode_pending = True
         self._session_mode = None
         self._start_charger_ticker()
@@ -1141,8 +1221,9 @@ class OralBLiveCoordinator:
         self._cancel_charger_ticker()
         self._apply_state(quiet_state)
         self._charger_state_fresh = True if quiet_state == 4 else None
-        self._bridge_timer_suspect = False
-        self._bridge_sector_candidate = None
+        self._bridge_timer = TimerValidator()
+        self._bridge_sector = SectorValidator()
+        self._bridge_resumed_at = None
         self.data["live"] = False
         self._push()
 
@@ -1174,25 +1255,39 @@ class OralBLiveCoordinator:
             if raw[1] >= 60 or seconds > MAX_SESSION_SECONDS:
                 _LOGGER.debug("%s: invalid bridge timer %s", self.name, raw.hex())
                 return
-            # A physical stop opens the existing continuation/reset logic.
-            # Inside an uninterrupted stream a late timer cannot roll it back.
-            if (
-                self._session_active and self._session_confirmed
-                and self._pending_session is None and seconds < self._session_max_time
-            ):
-                self._bridge_timer_suspect = True
-                _LOGGER.debug(
-                    "%s: held bridge timer %s after %s", self.name, seconds, self._session_max_time
-                )
-                return
-            self._bridge_timer_suspect = False
+            now = time.monotonic()
+            previous = self._bridge_timer.accepted
+            pending = self._pending_session
+            if self._session_active and self._session_confirmed:
+                if pending and previous:
+                    if previous[0] < pending.duration <= seconds:
+                        # Discard an isolated low before the continuation.
+                        self._resume_timer_baseline = None
+                        self._bridge_timer = TimerValidator(
+                            accepted=(pending.duration, previous[1])
+                        )
+                    elif seconds < previous[0]:
+                        # The tracker itself needs both reset samples. Do not
+                        # consume the first one in a second rollback filter.
+                        self._bridge_timer = TimerValidator()
+                if not self._bridge_timer.accept(seconds, now):
+                    _LOGGER.debug("%s: held suspect bridge timer %s", self.name, seconds)
+                    return
+                if previous and seconds < previous[0] and pending is None:
+                    # Two coherent readings corrected a stale high anchor.
+                    self._session_max_time = seconds
             self._track_session_time(seconds, confirm_session=True)
-            self._charger_timer_anchor = (seconds, time.monotonic())
-            if self._pending_session is None or seconds >= self._pending_session.duration:
+            if (
+                self._pending_session is None or seconds >= self._pending_session.duration
+                or (previous is not None and previous[0] < seconds)
+            ):
+                self._charger_timer_anchor = (seconds, now)
                 self.data["time"] = seconds
                 self._update_pacer_progress()
         elif short_uuid == "FF09" and len(raw) >= 3:
-            if self._accept_bridge_sector(raw[0], raw[2]):
+            if not (self._session_active and self._session_confirmed) or self._bridge_sector.accept(
+                raw[0], raw[2], self.data.get("number_of_sectors")
+            ):
                 self._apply_ff09_sector(raw[0], raw[2], raw[1])
         elif short_uuid == "FF0A":
             self._apply_smiley(raw, source=DATA_SOURCE_CHARGER)
@@ -1304,38 +1399,9 @@ class OralBLiveCoordinator:
             self._reset_session_sync_retry()
             self._push()
 
-    def _accept_bridge_sector(self, raw: int, total: int) -> bool:
-        """Require corroboration for a backward jump during a continuous run."""
-        if not self._session_active or not self._session_confirmed:
-            return True
-        if self._bridge_timer_suspect or self._pending_session is not None:
-            return False
-        previous = max(self._session_sectors, default=0)
-        if raw == 0xF0 and self.data.get("number_of_sectors") not in (None, total):
-            return False
-        if not previous:
-            return True
-        if raw == 0xF0:
-            self._bridge_sector_candidate = None
-            return False
-        quadrant = (raw & 7) + 1
-        candidate = (raw, total)
-        if (
-            raw != 0xFF and quadrant < previous
-            and candidate != self._bridge_sector_candidate
-        ):
-            self._bridge_sector_candidate = candidate
-            _LOGGER.debug("%s: held backward pacer sample %s", self.name, candidate)
-            return False
-        self._bridge_sector_candidate = None
-        return True
-
     def _advance_charger_timer(self) -> None:
-        """Advance the displayed timer between two-second brush anchors."""
-        if (
-            not self._session_active or self._charger_timer_anchor is None
-            or self._pending_session is not None
-        ):
+        """Advance the display independently of history reconciliation."""
+        if not self._session_active or self._charger_timer_anchor is None:
             return
         anchor, observed = self._charger_timer_anchor
         estimated = anchor + int(time.monotonic() - observed)
@@ -2370,7 +2436,10 @@ class OralBLiveCoordinator:
         previous_tracked = self._tracked_state_raw
         was_recent_tail_candidate = self._late_continuation_candidate is not None
         self._charger_state_fresh = None
+        self._expired_menu_sample = None
+        self._pickup_sample = None
         if raw != 8:
+            self._direct_menu_seconds = None
             self._expired_menu_timer = None
             self._cancel_menu_timer()
         self.data["state_raw"] = raw
@@ -2663,6 +2732,16 @@ class OralBLiveCoordinator:
             await asyncio.sleep(self._session_pause_grace_seconds)
             if self._stopping:
                 return
+            if (
+                self.data["live"] and self._session_confirmed
+                and self.charger_continuation_pending
+                and self._pending_session is not None
+                and self._pending_session.face_generation == generation
+            ):
+                # Motor already resumed inside the grace. Finish the existing
+                # three reads, including losses, without adding another sleep.
+                self._continuation_overdue = True
+                return
             if self._finalize_pending_session(generation):
                 self._push()
         except asyncio.CancelledError:
@@ -2774,9 +2853,14 @@ class OralBLiveCoordinator:
             and not self._session_generation_marked
         ):
             self._mark_session_generation()
-            if self.data["live"] and self._charger_timer_anchor is not None:
-                # The pause grace expired before the timer could prove a
-                # continuation. Release the previous display at this boundary.
+            if self.data["live"] and self._bridge_resumed_at is not None:
+                # The read budget expired without proof of a continuation.
+                # Stop extrapolating from the predecessor even if FF08 is lost.
+                native = self._bridge_timer.accepted
+                self._charger_timer_anchor = (
+                    native if native and native[1] >= self._bridge_resumed_at
+                    else (0, self._bridge_resumed_at)
+                )
                 self.data["time"] = self._charger_timer_anchor[0]
                 self._advance_charger_timer()
         if (
@@ -3130,7 +3214,13 @@ class OralBLiveCoordinator:
             timer_near_zero = baseline <= SESSION_TIMER_RESET_MAX_SECONDS
             starts_new_session = (
                 timer_dropped
-                and (timer_near_zero or self._resume_saw_selection_menu)
+                and (
+                    timer_near_zero or self._resume_saw_selection_menu
+                    or (
+                        self.data["live"] and self._bridge_timer.accepted is not None
+                        and pending_duration - seconds > SESSION_TIMER_RESET_MAX_SECONDS
+                    )
+                )
             ) or (
                 self._resume_saw_selection_menu and timer_near_zero
             )

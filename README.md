@@ -85,11 +85,15 @@ Home Assistant leaves the toothbrush connection available to the iO Sense and
 phone app. When a paired iO Sense is present, it is used automatically as a
 local live-data bridge.
 
-During a session, pressure normally refreshes every second. The displayed
-timer, pacer sector and sector timer also advance at one-second intervals and
-are regularly corrected by fresh values from the brush. Battery and other
-slower-changing diagnostics refresh when the charger can provide them without
-interrupting the live session.
+The live bridge aims for one pressure sample per second. It asks for one
+other value per cycle, starting with the timer, mode and pacer sector.
+The display advances locally between brush readings. A slow Bluetooth
+proxy can stretch each cycle, and very short changes can fall between
+samples. A suspicious timer reading never blocks a fresh sector update.
+
+Battery, pacer configuration and brush-head life can arrive later in
+the session. Battery still gets the first read when the motor stops.
+See [bridge timing](docs/protocol.md#live-bridge-timing) for the read order.
 
 When live charger data is unavailable, Oral-B Live can fall back to brush
 advertisements from any scanner that hears the brush. If no charger has been
@@ -212,23 +216,29 @@ operation, readings retained while the brush is unreachable are marked with
 
 ### Picking up and docking the brush
 
-In [v0.7.50b1](releases/v0.7.50b1.md), lifting the handle and opening
-`selection_menu` alone does not count as brushing. A fresh charging signal
-from the handle or its verified iO Sense clears an unconfirmed menu, even
-if the handle falls silent. Without fresh evidence, the menu clears after
-90 seconds. Home Assistant then shows `unknown` or `unavailable`, depending
-on connectivity. A power outage alone cannot confirm docking.
+In [v0.7.50b2](releases/v0.7.50b2.md), picking up the handle and opening
+`selection_menu` alone adds no session. A fresh charging signal from the
+handle or its verified iO Sense clears an unconfirmed menu. If the brush
+goes silent, the menu expires after 90 seconds. Home Assistant then shows
+`unknown` or `unavailable`, depending on connectivity. A later charging
+report can still confirm docking. A power outage alone cannot.
 
-For automations, a menu alone is inconclusive. Some handles stay in the
-menu while their brushing timer advances. The integration protects those
-sessions from expiry. A reachable charger by itself cannot make stale live
-brush readings current. Check `assumed_state` before using retained values.
+When you pick up the brush again, the charger may report that charging
+has stopped before the handle reports a state. The state can briefly be
+unknown. Fresh running evidence takes effect immediately, even during the
+charger's preliminary checks.
 
-The bridge rechecks Mode during brushing. An earlier mode can remain visible
-as assumed while the current reading is missing. Last session can omit
-the mode until the handle supplies its saved record. After reconnecting,
-the timer may briefly hold its value while the brush confirms a continuation
-or a new session. [Issue #70](https://github.com/thomasgregg/oralb-ha/issues/70)
+Some handles keep showing the menu while the timer advances. The
+integration protects those observations from expiry. For automations,
+check `assumed_state` before using retained values. A reachable charger
+alone cannot confirm that a brush reading is current.
+
+The bridge rechecks Mode during brushing. An earlier mode can remain
+visible as assumed while the current reading is missing. Last session can
+omit the mode until the handle supplies its saved record. After a reconnect,
+the live timer keeps advancing from its previous value until the brush
+confirms the current timer. A genuine restart can correct it downward.
+[Issue #70](https://github.com/thomasgregg/oralb-ha/issues/70)
 
 ### Restored readings and session history
 
@@ -250,11 +260,14 @@ usable saved value needs a brush reading first. No additional Bluetooth
 connection is started for restoration.
 [Issue #63](https://github.com/thomasgregg/oralb-ha/issues/63)
 
-Completed sessions are reconstructed from the live or passive stream. A brief
-motor pause remains provisional for up to 20 seconds: resuming with a continuing
-brush timer keeps one logical session, while a confirmed timer reset starts a
-separate session. Menu-only wakes do not create brushing sessions. Sessions today
-uses the Home Assistant local date and resets at local midnight.
+The integration reconstructs completed sessions from the live or passive
+stream. A 20-second pause window lets a continuing brush timer keep one
+logical session. A confirmed timer reset starts a separate session. If the
+motor resumes just before the deadline, history can wait for the remaining
+timer replies from up to three early reads. Live updates continue throughout.
+When too many replies are lost, a continuation can still appear as two
+sessions. Sessions today uses the Home Assistant local date and resets
+at local midnight.
 
 In [v0.7.44b1](releases/v0.7.44b1.md), when HA misses a passive stop, it can
 end a confirmed session at the last observed brushing sample. A near-zero timer

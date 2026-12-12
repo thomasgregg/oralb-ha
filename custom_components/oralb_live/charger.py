@@ -41,7 +41,6 @@ from .charger_protocol import (
     ChargerPacket,
     build_charger_get,
     build_passthrough_read,
-    charger_live_auxiliary,
     charger_session_confirmed,
     decode_charger_advertisement,
     decode_charger_read,
@@ -53,11 +52,9 @@ from .const import (
     BLE_NOTIFY_TIMEOUT_SECONDS,
     CHARGER_ACTIVE_PROBE_INTERVAL_SECONDS,
     CHARGER_ACTIVE_RECONNECT_ATTEMPTS,
-    CHARGER_BATTERY_EVERY_TICKS,
     CHARGER_BRIDGE_INTERVAL_SECONDS,
     CHARGER_BRIDGE_REQUEST_TIMEOUT_SECONDS,
     CHARGER_BRUSH_STATUS_EVERY_TICKS,
-    CHARGER_CONTINUATION_TIMER_ATTEMPTS,
     CHARGER_DISCOVERY_RETRY_BASE_SECONDS,
     CHARGER_DISCOVERY_RETRY_BUSY_SECONDS,
     CHARGER_DISCOVERY_RETRY_MAX_SECONDS,
@@ -75,6 +72,7 @@ from .const import (
     SIGNAL_CHARGER_DISCOVERED,
     SIGNAL_CHARGER_UPDATE,
 )
+from .polling import charger_live_auxiliary
 
 if TYPE_CHECKING:
     from .coordinator import OralBLiveCoordinator
@@ -296,6 +294,10 @@ class IOSenseBridge:
         previous_bits = self._last_connection_bits
         self._publish_advertisement(service_info, decoded)
         brush_active = bool(bits & 0x08) and not bool(bits & 0x10)
+        if brush_active and previous_bits is not None and previous_bits & 0x10:
+            sample = getattr(service_info, "time", None)
+            if isinstance(sample, (int, float)):
+                self.parent._observe_pickup(sample)
         state_changed = previous_bits is None or bool((previous_bits ^ bits) & 0x18)
         if self._active_retries_remaining:
             if brush_active or not state_changed:
@@ -931,6 +933,9 @@ class IOSenseBridge:
         raw = bytes(payload)
         if self._session_confirmed:
             return True
+        if short_uuid == "FF04" and raw and self.address:
+            if raw[0] in (4, 8):
+                self.parent._observe_bridge_menu(raw[0], self._request_started)
         if short_uuid == "FF04" and raw and raw[0] == RUNNING_STATE:
             self._confirm_session()
             return True
@@ -988,6 +993,7 @@ class IOSenseBridge:
         tick = 0
         live_tick = 0
         mode_observed = False
+        first_sector_missing = False
         continuation_reads = 0
         stream_started = time.monotonic()
         try:
@@ -1019,10 +1025,7 @@ class IOSenseBridge:
                     # two early raw timer samples and room for one lost reply.
                     # Keep two reads per tick and resume the normal startup
                     # sequence once the timer evidence resolves the boundary.
-                    reading_continuation = (
-                        continuation_reads < CHARGER_CONTINUATION_TIMER_ATTEMPTS
-                        and self.parent.charger_continuation_pending
-                    )
+                    reading_continuation = self.parent.charger_continuation_pending
                     if reading_continuation:
                         action = "FF08"
                         continuation_reads += 1
@@ -1030,13 +1033,15 @@ class IOSenseBridge:
                         action = charger_live_auxiliary(
                             live_tick,
                             mode_observed=mode_observed,
-                            brush_status_every_ticks=CHARGER_BRUSH_STATUS_EVERY_TICKS,
-                            battery_every_ticks=CHARGER_BATTERY_EVERY_TICKS,
+                            resumed=bool(continuation_reads),
+                            first_sector_missing=first_sector_missing,
                         )
                     if action == "BRUSH_STATUS":
                         await self._async_get(ChargerCommand.BRUSH_STATUS)
                     else:
                         value = await self._async_passthrough(action)
+                        if action == "FF09" and live_tick == 2:
+                            first_sector_missing = not value or len(value) < 3
                         if action in {"FF07", "FF08", "FF09", "FF26"}:
                             _LOGGER.debug(
                                 "iO Sense %s stream %s tick %s %s=%s",
@@ -1047,7 +1052,9 @@ class IOSenseBridge:
                             await self.parent._async_apply_charger_passthrough(action, value)
                             if action == "FF07":
                                 mode_observed = MODES.get(value[0]) not in (None, "off", "settings")
-                    if not reading_continuation:
+                    if reading_continuation and owns_stream():
+                        self.parent._continuation_read_finished()
+                    else:
                         live_tick += 1
                     if not owns_stream():
                         return

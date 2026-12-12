@@ -248,3 +248,32 @@ the motor. Check for charging or menu expiry and an unchanged session count.
 Then change mode and run a six-sector routine past 120 seconds. Check Mode,
 Time, Pacer sector and Last session before and after the retained record arrives.
 A short pause and a separate session should preserve their respective counts.
+
+### Live bridge timing regressions
+
+Run `python -m pytest -q tests/test_bridge_timing.py` for the focused suite.
+Run `python -m pytest -q` for all integration tests. These tests use a
+virtual clock and simulated Bluetooth replies.
+
+- Check startup and ten repeated polling schedules with and without a
+  usable mode, a reconnect and a lost first sector. Check the maximum gaps
+  between timer, sector and status requests, including across schedule boundaries.
+- Run a 125-second, six-sector session at 0.33, 0.85 and 1.4 seconds per
+  reply. Drop the first sector response and return a stale initial mode.
+  Verify the pressure sequence, corrected mode, battery, schedule, actual
+  sector observations, session count and locally saved duration.
+- Inject isolated timer spikes, backwards sectors and empty pacer samples.
+  Confirm that unrelated fields still update, a real correction sticks and
+  extrapolated display time never inflates the saved duration.
+- Resume after 1, 17 or 19.9 seconds with a continuing or reset timer,
+  varying reply latency and losing up to one early response. Drop all three
+  replies separately to verify that accounting can finish without a new timer.
+- Deliver charging evidence before, at and after menu expiry. Exercise a
+  deduplicated second pickup, provisional FF04 docking, a fresh running
+  advertisement and advancing versus repeated direct timer notifications.
+
+For a hardware check, compare the live values against the handle and record
+the receiving proxy, the time of each physical start and stop, and when
+Last session changes. Check whether a later retained result corrected the
+local estimate. A simulation cannot establish radio reliability or how long
+a particular firmware keeps forwarding values after the motor stops.

@@ -178,37 +178,6 @@ def charger_session_confirmed(
     return brush_status == "run" or session_status == "active_running"
 
 
-def charger_live_auxiliary(
-    tick: int,
-    *,
-    mode_observed: bool,
-    brush_status_every_ticks: int,
-    battery_every_ticks: int,
-) -> str:
-    """Return the single auxiliary request for a charger live-loop tick."""
-    if tick > 0 and tick % brush_status_every_ticks == 0:
-        return "BRUSH_STATUS"
-    if tick == 0:
-        return "FF05"
-    if tick == 1:
-        return "FF07"
-    if tick == 2:
-        return "FF26"
-    if tick == 3:
-        return "FF2D"
-    # Recheck the initial mode and later changes in existing auxiliary slots.
-    # A successful early read can still describe the previous session.
-    if tick >= 8 and (tick - 8) % 30 == 0:
-        return "FF07"
-    if not mode_observed and tick >= 6 and (tick - 6) % 10 == 0:
-        return "FF07"
-    # Status ticks collide with the regular battery interval, so place each
-    # slow battery refresh in the immediately preceding auxiliary slot.
-    if tick > 0 and (tick + 1) % battery_every_ticks == 0:
-        return "FF05"
-    return "FF08" if tick % 2 == 0 else "FF09"
-
-
 @dataclass(frozen=True)
 class ChargerPacket:
     command: ChargerCommand | None

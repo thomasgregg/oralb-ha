@@ -1,0 +1,347 @@
+"""Regression tests for live iO Sense scheduling and independent evidence."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from tests.test_battery_refresh import const
+from tests.test_charger_discovery_retry import OWN, radio
+from tests.test_post_session_beta import brush
+from oralb_live.charger_protocol import ChargerCommand
+from oralb_live.polling import charger_live_auxiliary
+from oralb_live.validation import SectorValidator, TimerValidator
+
+
+@pytest.mark.parametrize("observed", [True, False])
+@pytest.mark.parametrize("resumed", [True, False])
+@pytest.mark.parametrize("lost", [True, False])
+def test_auxiliary_schedule(observed, resumed, lost):
+    slots = [
+        charger_live_auxiliary(
+            t, mode_observed=observed, resumed=resumed, first_sector_missing=lost
+        )
+        for t in range(319)
+    ]
+    assert slots[:4] == [
+        "FF05" if resumed else "FF08", "FF07", "FF09", "BRUSH_STATUS"
+    ]
+    assert slots[4] == ("FF08" if resumed else "FF09" if lost else "FF05")
+    assert slots.index("FF05") <= 6
+    assert slots.index("FF26") <= 12
+    assert slots[34::30] == ["FF05"] * 10
+    assert slots.count("FF26") == slots.count("FF2D") == 1
+    assert slots.count("FF05") == 11
+    assert slots.count("FF07") == (12 if observed else 32)
+    assert slots.index("FF07", 2) <= 11
+    for field, max_gap in (
+        ("BRUSH_STATUS", const.CHARGER_BRUSH_STATUS_EVERY_TICKS),
+        ("FF08", 6), ("FF09", 5),
+    ):
+        positions = [t for t, name in enumerate(slots) if name == field]
+        assert max(b - a for a, b in zip(positions, positions[1:])) <= max_gap
+
+
+@pytest.mark.parametrize("bad", [1, 122, 300])
+@pytest.mark.parametrize("spacing", [1, 2.8, 5])
+def test_native_timer_rejects_one_outlier_and_keeps_good_samples(bad, spacing):
+    timer = TimerValidator()
+    assert timer.accept(20, 0)
+    assert not timer.accept(bad, spacing)
+    assert timer.accept(int(20 + 2 * spacing), 2 * spacing)
+    assert timer.candidate is None
+    assert timer.accept(60, 40)  # Normal progress after a long gap.
+
+
+def test_backward_sector_correction_becomes_the_new_reference():
+    sectors = SectorValidator()
+    assert sectors.accept(5, 6, 6)
+    assert not sectors.accept(0, 6, 6)
+    assert not sectors.accept(0xF0, 1, 6)
+    assert not sectors.accept(0, 6, 6)
+    assert sectors.accept(1, 6, 6)
+    assert sectors.accept(2, 6, 6)
+    assert sectors.accept(0xFF, 6, 6)
+    assert sectors.previous == 6
+    assert SectorValidator().accept(0, 1, 1)
+
+
+@pytest.mark.parametrize("bad", [1, 122, 300])
+def test_timer_outlier_cannot_freeze_sector_or_corrupt_history(bad):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            await read("FF08", bytes([0, 19]))
+            await read("FF09", bytes([0, 19, 6]))
+            await h._advance(2)
+            await read("FF08", bytes(divmod(bad, 60)))
+            await read("FF09", bytes([1, 1, 6]))
+            assert c.data["time"] == 21
+            assert c.data["sector"] == "sector_2"
+            await h._advance(3)
+            await read("FF08", bytes([0, 24]))
+            c._charger_session_ended()
+            await h._advance(21)
+            assert c.data["last_session_duration"] == 24
+            assert c.data["last_session_sectors"] == 2
+            assert c.data["sessions_today"] == 1
+    asyncio.run(exercise())
+
+
+def test_bad_initial_anchor_recovers_and_coherent_clock_correction_sticks():
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            await read("FF08", bytes([2, 2]))
+            assert c.data["time"] == 122  # A late join is possible.
+            for sec in (3, 5, 7):
+                await h._advance(2)
+                await read("FF08", bytes([0, sec]))
+            assert c.data["time"] == 7
+            c._charger_session_ended()
+            await h._advance(21)
+            assert c.data["last_session_duration"] == 7
+            assert c.data["sessions_today"] == 1
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("delay", [1, 17, 19.9])
+@pytest.mark.parametrize("spacing", [1, 2.8])
+@pytest.mark.parametrize("lost", [0, 1])
+@pytest.mark.parametrize("reset", [False, True])
+def test_motor_resumes_inside_grace_before_slow_timer_replies(delay, spacing, lost, reset):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            await read("FF08", bytes([1, 0]))
+            c._charger_session_ended()
+            await h._advance(delay)
+            c._charger_session_started(confirmed=True)
+            await read("FF09", bytes([1, 3, 6]))
+            assert c.data["sector"] == "sector_2"
+            for attempt in range(3):
+                await h._advance(spacing)
+                if attempt == 0:
+                    assert c.data["time"] > 60
+                    assert not c.data["sessions_today"]
+                seconds = (0 if reset else 60) + int((attempt + 1) * spacing)
+                if attempt >= lost:
+                    await read("FF08", bytes(divmod(seconds, 60)))
+                if c.charger_continuation_pending:
+                    c._continuation_read_finished()
+            assert c._pending_session is None
+            assert c.data["time"] == seconds
+            c._charger_session_ended()
+            await h._advance(21)
+            assert c.data["last_session_duration"] == seconds
+            assert c.data["sessions_today"] == (2 if reset else 1)
+    asyncio.run(exercise())
+
+
+def test_missing_replies_bound_the_accounting_deferral():
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c._charger_session_started(confirmed=True)
+            await c._async_apply_charger_passthrough("FF08", bytes([1, 0]))
+            c._charger_session_ended()
+            await h._advance(19)
+            c._charger_session_started(confirmed=True)
+            for _ in range(3):
+                await h._advance(2)
+                assert c.charger_continuation_pending
+                c._continuation_read_finished()
+            assert c.data["sessions_today"] == 1
+            assert c._pending_session is None
+            assert c.data["live"]
+            assert c.data["time"] == 6
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("gap", [89, 90, 91, 150])
+def test_charger_can_settle_menu_after_expiry_without_resurrecting_old_state(gap):
+    async def exercise():
+        async with radio() as r:
+            c = r.h.c
+            c.async_start()
+            stale = r.advert(OWN, bits=0x50)
+            await r.advance(2)
+            await r.h._feed(8)
+            await r.advance(gap)
+            r.bridge._async_advertisement(stale, None)
+            assert c.data["state"] == ("selection_menu" if gap < 90 else None)
+            r.advert(OWN, bits=0x50, firmware=5)
+            assert c.data["state"] == "charging"
+            assert not c.data["sessions_today"]
+    asyncio.run(exercise())
+
+
+def test_provisional_ff04_dock_and_deduplicated_pickup():
+    async def exercise():
+        async with radio() as r:
+            c = r.h.c
+            c.async_start()
+            r.advert(OWN)
+            await r.advance(1)
+            await r.h._feed(8)
+            r.brush_status[OWN] = 1
+            r.brush_values[OWN, "FF04"] = bytes([4])
+            r.advert(OWN, bits=0x48)
+            await r.advance(4)
+            assert c.data["state"] == "charging"
+            r.brush_values[OWN, "FF04"] = bytes([8])
+            r.advert(OWN, bits=0x50)
+            await r.advance(4)
+            assert c.data["state"] == "charging"
+            r.advert(OWN, bits=0x48)
+            assert c.data["state"] is None
+            await r.advance(4)
+            assert c.data["state"] == "selection_menu"
+            assert not c.data["sessions_today"]
+            await r.h._feed(3, 1)
+            assert c.data["state"] == "running"
+            assert c._session_confirmed
+            await r.h._feed(2, 5)
+            assert not c._session_active
+    asyncio.run(exercise())
+
+
+def test_direct_menu_refresh_requires_timer_progress():
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c.mode = const.CONNECTION_MODE_LIVE
+            c._direct_available = True
+            c._on_notify(SimpleNamespace(uuid=const.CHAR_STATE), bytearray([8]))
+            timer = SimpleNamespace(uuid=const.CHAR_BRUSH_TIME)
+            for seconds in range(5, 100, 5):
+                await h._advance(5)
+                c._on_notify(timer, bytearray(divmod(seconds, 60)))
+            assert c.data["time"] == 95
+            await h._advance(45)
+            c._on_notify(timer, bytearray([1, 35]))
+            await h._advance(46)
+            assert c.data["state"] is None
+            assert not c.data["sessions_today"]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("samples, count", [
+    ((1, 81, 83), 1),  # Delayed low followed by a continuing timer.
+    ((81, 1, 3), 2),  # Delayed predecessor followed by a real reset.
+    ((7, 9, 11), 2),  # First timer arrives well into a new session.
+])
+def test_three_replies_resolve_stale_first_timer(samples, count):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            await read("FF08", bytes([1, 20]))
+            c._charger_session_ended()
+            await h._advance(19)
+            c._charger_session_started(confirmed=True)
+            for seconds in samples:
+                await h._advance(2)
+                await read("FF08", bytes(divmod(seconds, 60)))
+                if c.charger_continuation_pending:
+                    c._continuation_read_finished()
+            assert c.data["time"] == samples[-1]
+            c._charger_session_ended()
+            await h._advance(21)
+            assert c.data["sessions_today"] == count
+            assert c.data["last_session_duration"] == samples[-1]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("latency", [0.33, 0.85, 1.4])
+@pytest.mark.parametrize("lose_first_sector", [False, True])
+def test_full_session_with_proxy_delay_and_first_sector_loss(latency, lose_first_sector):
+    async def exercise():
+        async with radio() as r:
+            c = r.h.c
+            r.response_delay = latency
+            start = 9.25
+            stop = start + 125
+            requests = []
+
+            def elapsed():
+                return max(0, int(r.elapsed - start))
+
+            def intercept(client):
+                active = start <= r.elapsed < stop
+                if client.command == ChargerCommand.BRUSH_STATUS:
+                    r.brush_status[OWN] = 4 if active else 1 if r.elapsed < start else 2
+                if active and client.command == ChargerCommand.BRUSH_PASSTHROUGH:
+                    requests.append(client.short_uuid)
+                    if client.short_uuid == "FF09" and lose_first_sector:
+                        return requests.count("FF09") == 1
+                return False
+
+            r.drop_replies = intercept
+            r.brush_values.update({
+                (OWN, "FF04"): lambda: bytes([3 if start <= r.elapsed < stop else 8]),
+                (OWN, "FF08"): lambda: (
+                    bytes(divmod(elapsed(), 60)) if start <= r.elapsed < stop else b""
+                ),
+                (OWN, "FF09"): lambda: (
+                    bytes([min(5, elapsed() // 20), elapsed() % 20, 6])
+                    if start <= r.elapsed < stop else b""
+                ),
+                (OWN, "FF0B"): bytes([1]),
+                (OWN, "FF05"): bytes([63]),
+                (OWN, "FF26"): bytes([20] * 6),
+                (OWN, "FF07"): lambda: bytes([1 if requests.count("FF07") == 1 else 3]),
+            })
+            c.async_start()
+            await r.h._feed(8)
+            r.advert(OWN, bits=0x48)
+            await r.advance(stop - 0.01)
+            assert requests[requests.index("FF0B"):][:6] == [
+                "FF0B", "FF08", "FF0B", "FF07", "FF0B", "FF09",
+            ]
+            assert c.data["battery"] == 63
+            assert c.data["mode"] == "whiten"
+            assert c.data["sector_times"] == [20] * 6
+            assert c._session_sectors == set(range(1, 7))
+            await r.advance(45)
+            assert c.data["sessions_today"] == 1
+            assert c.data["last_session_sectors"] == 6
+            assert c.data["last_session_mode"] == "whiten"
+            assert 110 <= c.data["last_session_duration"] <= 125
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_known_start_or_resume_quarantines_first_implausible_high(resume):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            read = c._async_apply_charger_passthrough
+            if resume:
+                c._charger_session_started(confirmed=True)
+                await read("FF08", bytes([1, 0]))
+                c._charger_session_ended()
+                await h._advance(19)
+            else:
+                c.async_start()
+                await h._feed(8)
+            c._charger_session_started(confirmed=True)
+            base = 60 if resume else 0
+            for sec in (300, base + 2, base + 3):
+                await h._advance(1)
+                await read("FF08", bytes(divmod(sec, 60)))
+                assert c.data["time"] < 100
+                if c.charger_continuation_pending:
+                    c._continuation_read_finished()
+            c._charger_session_ended()
+            await h._advance(21)
+            assert c.data["sessions_today"] == 1
+            assert c.data["last_session_duration"] == base + 3
+    asyncio.run(exercise())

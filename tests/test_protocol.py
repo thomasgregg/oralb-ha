@@ -223,7 +223,6 @@ class ProtocolDecoderTests(unittest.TestCase):
             const.CHARGER_POST_SESSION_READS.index("FF0A"),
             const.CHARGER_POST_SESSION_READS.index("FF29"),
         )
-        self.assertEqual(30, const.CHARGER_BATTERY_EVERY_TICKS)
         self.assertEqual(5, const.CHARGER_BRUSH_STATUS_EVERY_TICKS)
 
     def test_pacer(self) -> None:
@@ -529,26 +528,6 @@ class ChargerProtocolTests(unittest.TestCase):
             "inactive", "charging", running
         )
         self.assertFalse(running)
-
-    def test_charger_live_auxiliary_schedule(self) -> None:
-        def auxiliary(tick: int, *, mode_observed: bool = True) -> str:
-            return charger_protocol.charger_live_auxiliary(
-                tick,
-                mode_observed=mode_observed,
-                brush_status_every_ticks=const.CHARGER_BRUSH_STATUS_EVERY_TICKS,
-                battery_every_ticks=const.CHARGER_BATTERY_EVERY_TICKS,
-            )
-
-        expected_startup = ["FF05", "FF07", "FF26", "FF2D", "FF08"]
-        self.assertEqual(
-            expected_startup,
-            [auxiliary(tick) for tick in range(5)],
-        )
-        self.assertEqual("BRUSH_STATUS", auxiliary(5))
-        self.assertEqual("FF05", auxiliary(29))
-        self.assertEqual("BRUSH_STATUS", auxiliary(30))
-        self.assertEqual("FF07", auxiliary(6, mode_observed=False))
-        self.assertEqual("FF08", auxiliary(6))
 
     def test_charger_advertisement(self) -> None:
         parsed = charger_protocol.decode_charger_advertisement(
