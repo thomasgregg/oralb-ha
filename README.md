@@ -499,8 +499,9 @@ Select **Integration** if asked for the repository type, then open and install
 Oral-B Live.
 
 To update an existing installation, open **Settings → Updates**, install the
-Oral-B Live update, and restart Home Assistant. The current stable release,
-[v0.7.47](releases/v0.7.47.md), introduces the new Oral-B Live icon.
+Oral-B Live update, and restart Home Assistant. See the
+[latest stable release](https://github.com/thomasgregg/oralb-ha/releases/latest)
+for the current version and release notes.
 
 On Home Assistant versions earlier than 2026.11, use HACS to install or update
 **Oral-B Live**, then restart Home Assistant. Marketplace migration is automatic
@@ -604,7 +605,12 @@ Live to detect when brushing starts.
 
 ## Requirements
 
-- Home Assistant 2024.4 or newer.
+Oral-B Live requires **Home Assistant Core 2024.4 or newer**. We recommend
+the **latest stable Core release**. Our [automated tests](tests/README.md)
+run only on that release.
+
+### Bluetooth requirements
+
 - For advertisement-based updates, a Home Assistant Bluetooth scanner in range
   of the brush. Advertisement-only scanners work from v0.7.43 onward.
 - For direct live data or brief battery and retained-session reads, a

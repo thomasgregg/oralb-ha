@@ -71,14 +71,17 @@ used by the integration.
 
 Both the direct brush and charger bridge call `disconnect()` even when the
 radio link is already down. Pending cleanup survives cancellation of its
-caller; reconnect and unload await it. Late or duplicate disconnect callbacks
-from an old client cannot clear a replacement connection. This matters on
-bleak 3.0.2's BlueZ backend, where explicit disconnect closes the private bus;
-the minimum test version, bleak 0.21.1, already closes it during remote cleanup.
-The software tests reproduce missing cleanup calls, not duplicate Oral-B
-notifications on physical Linux hardware. These persistent-client cleanup
-paths have no short outer timeout; temporary battery/history connections keep
-their separate bounded-disconnect policy.
+caller. Reconnect and unload wait for cleanup to finish. Late or duplicate
+disconnect callbacks from an old client cannot clear a replacement connection.
+
+Home Assistant supplies the Bleak version. On Linux, Bleak 3.0.2's BlueZ
+backend closes the private bus on explicit disconnect. Bleak 0.21.1
+closed it during remote cleanup. The
+[automated tests](../tests/README.md) check that the integration calls
+`disconnect()` after link loss. They do not measure duplicate notifications
+on physical Linux hardware. Persistent connections have no short outer
+cleanup timeout. Temporary battery and history connections keep their
+separate disconnect deadlines.
 
 ### Toothbrush vendor service
 

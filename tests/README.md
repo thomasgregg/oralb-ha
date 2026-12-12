@@ -3,8 +3,9 @@
 CI runs the complete suite once on the latest stable Home Assistant Core.
 It reads the [stable channel](https://version.home-assistant.io/stable.json)
 on every run and installs that exact Core version. If the Python version
-cannot run it, the job fails so we can update the runner. The documented
-installation minimum remains unchanged. Older versions get no routine test run.
+cannot run it, the job fails so we can update the runner. See the
+[installation requirements](../README.md#requirements) for the minimum
+Core version that Oral-B Live supports.
 
 For a local run, use a fresh Python 3.14 environment and the same stable
 Core release as CI. To reproduce a previous run, use the version printed
