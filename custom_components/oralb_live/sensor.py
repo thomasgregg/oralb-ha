@@ -968,7 +968,8 @@ class OralBLiveSensor(RestoreSensor):
             # Restored values stay readable even before fresh brush data arrives.
             return True
         available, _assumed = resolve_toothbrush_entity_availability(
-            self.coordinator.available, self._attr_native_value is not None
+            self.coordinator.live_field_available(self.entity_description.key),
+            self._attr_native_value is not None
         )
         return available
 
@@ -977,7 +978,8 @@ class OralBLiveSensor(RestoreSensor):
         if self._restored_snapshot is not None or self._retained_reading:
             return True
         _available, assumed = resolve_toothbrush_entity_availability(
-            self.coordinator.available, self._attr_native_value is not None
+            self.coordinator.live_field_available(self.entity_description.key),
+            self._attr_native_value is not None
         )
         return assumed
 

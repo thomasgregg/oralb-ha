@@ -235,3 +235,16 @@ with a virtual clock, simulated transport, and bleak's service-lookup container.
 These tests cover software decisions, not firmware capability validation or
 physical service-discovery reliability. Hardware observations remain necessary
 to establish support on a particular handle/firmware.
+
+## Issue #70 – menu expiry and bridge readings
+
+Run `python -m pytest -q tests/test_iosense_state.py tests/test_post_session_beta.py tests/test_connection_ownership.py`.
+The virtual clock and simulated radio cover late charging, mismatched chargers,
+outages, timer expiry, pending sessions, delayed motor confirmation, invalid
+mode samples, timer resets, conflicting sector hints and reconnects.
+
+For hardware validation, lift and redock the paired handle without starting
+the motor. Check for charging or menu expiry and an unchanged session count.
+Then change mode and run a six-sector routine past 120 seconds. Check Mode,
+Time, Pacer sector and Last session before and after the retained record arrives.
+A short pause and a separate session should preserve their respective counts.

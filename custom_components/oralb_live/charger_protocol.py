@@ -196,8 +196,10 @@ def charger_live_auxiliary(
         return "FF26"
     if tick == 3:
         return "FF2D"
-    # Retry the mode read without starving timer/pacer anchors if its first
-    # response was lost. Once observed, no extra request is needed.
+    # Recheck the initial mode and later changes in existing auxiliary slots.
+    # A successful early read can still describe the previous session.
+    if tick >= 8 and (tick - 8) % 30 == 0:
+        return "FF07"
     if not mode_observed and tick >= 6 and (tick - 6) % 10 == 0:
         return "FF07"
     # Status ticks collide with the regular battery interval, so place each

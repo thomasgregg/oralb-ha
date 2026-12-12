@@ -68,6 +68,8 @@ from .const import (
     CHARGER_SESSION_SYNC_INTERVAL_SECONDS,
     CHARGER_SNAPSHOT_INTERVAL_SECONDS,
     DATA_SOURCE_CHARGER,
+    MAX_SESSION_SECONDS,
+    MODES,
     ORALB_MANUFACTURER_ID,
     RUNNING_STATE,
     SIGNAL_CHARGER_DISCOVERED,
@@ -182,6 +184,7 @@ class IOSenseBridge:
         self._pending_command: ChargerCommand | None = None
         self._pending_short_uuid: str | None = None
         self._pending_response_armed = False
+        self._request_started = 0.0
         self._last_live_response_monotonic = 0.0
         self._candidates: dict[str, _ChargerCandidate] = {}
         self._retry_timer: asyncio.TimerHandle | None = None
@@ -198,6 +201,11 @@ class IOSenseBridge:
         self._last_session_sync_monotonic = 0.0
         self._last_connection_bits: int | None = None
         self._stopping = False
+
+    @property
+    def confirmed(self) -> bool:
+        """Whether the current stream has evidence of motor activity."""
+        return self._session_running and self._session_confirmed
 
     @property
     def session_running(self) -> bool:
@@ -336,6 +344,10 @@ class IOSenseBridge:
             self.data["cloud_status"] = (
                 "connected" if decoded.get("cloud_connected") else "not_connected"
             )
+        if self.address == service_info.address and self.data["brush_charging"]:
+            sample = getattr(service_info, "time", None)
+            if isinstance(sample, (int, float)):
+                self.parent._settle_menu(sample, DATA_SOURCE_CHARGER)
         self._push()
         if not was_available:
             self.parent._push()
@@ -764,6 +776,7 @@ class IOSenseBridge:
             self._pending_command = command
             self._pending_short_uuid = short_uuid
             started = loop.time()
+            self._request_started = time.monotonic()
             try:
                 # The same deadline covers all writes and the response.
                 async with asyncio.timeout(CHARGER_BRIDGE_REQUEST_TIMEOUT_SECONDS):
@@ -832,7 +845,7 @@ class IOSenseBridge:
             self._last_live_response_monotonic = time.monotonic()
         future.set_result(response)
         if self.address is not None and packet.operation == IOSENSE_GET:
-            self._apply_native_packet(packet)
+            self._apply_native_packet(packet, sampled_at=self._request_started)
         self._push()
 
     def _on_status(self, _char: BleakGATTCharacteristic, payload: bytearray) -> None:
@@ -840,10 +853,13 @@ class IOSenseBridge:
         # actual value and is the only packet used to complete a request.
         _LOGGER.debug("iO Sense status: %s", bytes(payload).hex())
 
-    def _apply_native_packet(self, packet: ChargerPacket) -> None:
+    def _apply_native_packet(
+        self, packet: ChargerPacket, *, sampled_at: float | None = None
+    ) -> None:
         if packet.command in _CHARGER_DATA_KEYS:
             self.data[_CHARGER_DATA_KEYS[packet.command]] = packet.value
         if packet.command == ChargerCommand.BRUSH_STATUS:
+            _LOGGER.debug("iO Sense %s brush status %s", self.address, packet.value)
             self._connection_brush_status = packet.value
             if packet.value == "not_connected":
                 self.data["brush_connected"] = False
@@ -872,6 +888,14 @@ class IOSenseBridge:
                 self._start_session()
             else:
                 self._end_session()
+                if (
+                    self.address and packet.command == ChargerCommand.BRUSH_STATUS
+                    and packet.value == "charging"
+                ):
+                    self.parent._settle_menu(
+                        time.monotonic() if sampled_at is None else sampled_at,
+                        DATA_SOURCE_CHARGER,
+                    )
 
     def _start_session(self) -> None:
         """Start or recover a charger-managed brush stream."""
@@ -913,6 +937,8 @@ class IOSenseBridge:
         if short_uuid != "FF08" or len(raw) < 2:
             return False
         seconds = raw[0] * 60 + raw[1]
+        if raw[1] >= 60 or seconds > MAX_SESSION_SECONDS:
+            return False
         baseline = self._provisional_timer_baseline
         if baseline is None or seconds < baseline:
             self._provisional_timer_baseline = seconds
@@ -960,6 +986,7 @@ class IOSenseBridge:
             )
 
         tick = 0
+        live_tick = 0
         mode_observed = False
         continuation_reads = 0
         stream_started = time.monotonic()
@@ -1001,7 +1028,7 @@ class IOSenseBridge:
                         continuation_reads += 1
                     else:
                         action = charger_live_auxiliary(
-                            tick,
+                            live_tick,
                             mode_observed=mode_observed,
                             brush_status_every_ticks=CHARGER_BRUSH_STATUS_EVERY_TICKS,
                             battery_every_ticks=CHARGER_BATTERY_EVERY_TICKS,
@@ -1010,10 +1037,18 @@ class IOSenseBridge:
                         await self._async_get(ChargerCommand.BRUSH_STATUS)
                     else:
                         value = await self._async_passthrough(action)
+                        if action in {"FF07", "FF08", "FF09", "FF26"}:
+                            _LOGGER.debug(
+                                "iO Sense %s stream %s tick %s %s=%s",
+                                self.address, generation, live_tick, action,
+                                value.hex() if value else "missing",
+                            )
                         if value and owns_stream():
                             await self.parent._async_apply_charger_passthrough(action, value)
                             if action == "FF07":
-                                mode_observed = True
+                                mode_observed = MODES.get(value[0]) not in (None, "off", "settings")
+                    if not reading_continuation:
+                        live_tick += 1
                     if not owns_stream():
                         return
                     self.parent._advance_charger_timer()

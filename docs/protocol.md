@@ -826,6 +826,34 @@ correction anchors. `FF0D` is not polled by the shipped integration because a
 third serial request can delay the live pressure/card path. Charger-native
 brush state is checked periodically to provide an explicit stop signal.
 
+### Menu and bridge timing in v0.7.50b1
+
+The handle's state 8 starts a provisional menu. A verified charger can
+clear it with a newer charging advertisement (bit `0x10`) or a native
+`BRUSH_STATUS=charging` read started after the menu sample. A direct handle
+charging advertisement also wins during provisional `pre_run`. Neither
+`not_connected` nor `SESSION_STATUS=inactive` proves that a handle is docked.
+An unconfirmed menu expires 90 seconds after the last menu observation.
+Expiry clears the displayed state without issuing a sync or counting a
+session. A later summary with matching elapsed time can still recover
+a missed start after Home Assistant deduplicates a repeated advertisement.
+
+The confirmed stream has its own startup counter. Provisional polls and
+early continuation reads leave the first four auxiliary slots available
+for FF05, FF07, FF26 and FF2D. FF07 is checked again at confirmed tick 8
+and every 30 ticks thereafter. Missing or unusable replies also use tick 6
+and every tenth tick thereafter until a usable mode arrives. Pressure
+keeps its own slot. Tick duration depends on Bluetooth latency.
+
+Within a confirmed bridge run, a timer below the last native maximum
+cannot rewind the display. Pacer corrections wait for timer recovery.
+A backward sector needs corroboration, and a count hint cannot contradict
+sectors already observed. A confirmed FF26 schedule retains priority.
+After a stop, the existing 20-second pause window and native timer
+progress distinguish a continuation from a reset. The display holds the
+previous timer while that decision is pending. A matching FF29 record
+can refine the locally reconstructed result.
+
 ## Retained session summary (`FF29`)
 
 The verified protocol-7/8 payload is 21 bytes, little-endian:

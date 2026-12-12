@@ -75,6 +75,7 @@ from .const import (
     DATA_SOURCE_SESSION,
     DOMAIN,
     MAX_SESSION_SECONDS,
+    MENU_EXPIRY_SECONDS,
     MIN_PASSIVE_SESSION_SECONDS,
     MODEL_NAMES,
     MODES,
@@ -257,6 +258,14 @@ class OralBLiveCoordinator:
             "sessions_today": None,
         }
         self.available = False
+        self._menu_timer: asyncio.TimerHandle | None = None
+        self._menu_sample: float | None = None
+        self._expired_menu_timer: tuple[float, int] | None = None
+        self._dock_sample: float | None = None
+        self._charger_state_fresh: bool | None = None
+        self._bridge_mode_pending = False
+        self._bridge_timer_suspect = False
+        self._bridge_sector_candidate: tuple[int, int] | None = None
         self._advertisement_available = False
         self._direct_available = False
         self._client: BleakClientWithServiceCache | None = None
@@ -424,6 +433,7 @@ class OralBLiveCoordinator:
 
     async def async_stop(self) -> None:
         self._stopping = True
+        self._cancel_menu_timer()
         sync_task = self._sync_task
         if self._sync_wakeup:
             self._sync_wakeup.cancel()
@@ -495,6 +505,28 @@ class OralBLiveCoordinator:
             payload[ADV_IDX_PROTOCOL],
             payload[ADV_IDX_FIRMWARE],
         )
+        sample = getattr(service_info, "time", None)
+        if not isinstance(sample, (int, float)):
+            sample = time.monotonic()
+        state_raw = payload[ADV_IDX_STATE]
+        if self._dock_sample is not None and sample < self._dock_sample:
+            self._push()
+            return
+        if self._menu_sample is not None and sample < self._menu_sample:
+            self._push()
+            return
+        # A provisional bridge can hide the only charging frame a handle sends.
+        if (
+            track_session and state_raw == 8 and self.charger
+            and self.charger.session_running and self._unconfirmed_menu()
+        ):
+            self._menu_sample = sample
+            self._arm_menu_timer()
+        if (
+            track_session and state_raw == 4 and self.charger
+            and self.charger.session_running and self._menu_sample is not None
+        ):
+            self._settle_menu(sample, DATA_SOURCE_ADVERTISEMENT)
         # A delayed advertisement can report a stale state while the direct
         # connection or charger bridge is supplying live brushing data.
         if (
@@ -504,12 +536,24 @@ class OralBLiveCoordinator:
         ):
             self._push()
             return
-        state_raw = payload[ADV_IDX_STATE]
         seconds = _decode_time(payload[ADV_IDX_TIME_HI], payload[ADV_IDX_TIME_LO])
+        expired, self._expired_menu_timer = self._expired_menu_timer, None
+        if (
+            track_session and expired and state_raw in {9, 10}
+            and not self._session_active and self._pending_session is None
+            and expired[1] < seconds <= MAX_SESSION_SECONDS
+            and abs((sample - expired[0]) - (seconds - expired[1])) <= SESSION_TIMER_RESET_MAX_SECONDS
+        ):
+            # HA can deduplicate the initial zero timer on the next pickup.
+            # A matching summary proves progress even after the UI timeout.
+            self._begin_session(confirmed=True, initial_seconds=seconds)
+            self._tracked_state_raw = RUNNING_STATE
         if track_session and self._hold_if_passive_timer_reset(state_raw, seconds):
             self._push()
             return
         self.data["data_source"] = DATA_SOURCE_ADVERTISEMENT
+        if state_raw == 8:
+            self._menu_sample = sample
         self.data["time"] = seconds
         # Capture the final timer from a quiet advertisement before the state
         # transition ends the session.
@@ -557,6 +601,77 @@ class OralBLiveCoordinator:
             # free connection slot.
             if state_raw in SYNC_STATES:
                 self._maybe_schedule_sync()
+
+    def _cancel_menu_timer(self) -> None:
+        if self._menu_timer is not None:
+            self._menu_timer.cancel()
+            self._menu_timer = None
+        self._menu_sample = None
+
+    def _unconfirmed_menu(self) -> bool:
+        return (
+            not self._stopping and self.data["state_raw"] == 8
+            and not (self._session_active and self._session_confirmed)
+            and not (self.charger and self.charger.confirmed)
+        )
+
+    def _arm_menu_timer(self) -> None:
+        sample = self._menu_sample
+        self._cancel_menu_timer()
+        if not self._unconfirmed_menu():
+            return
+        now = time.monotonic()
+        self._menu_sample = sample if sample is not None else now
+        delay = max(0, self._menu_sample + MENU_EXPIRY_SECONDS - now)
+        self._menu_timer = self.hass.loop.call_later(
+            delay, self._expire_menu, self._menu_sample
+        )
+
+    @callback
+    def _expire_menu(self, sample: float) -> None:
+        if sample != self._menu_sample or not self._unconfirmed_menu():
+            return
+        if self._session_active and self._session_timer_baseline is not None:
+            self._expired_menu_timer = (sample, self._session_timer_baseline)
+        self._cancel_menu_timer()
+        self._discard_unconfirmed_session()
+        self.data.update(
+            state=None, state_raw=None, time=None, sector=None,
+            sector_raw=None, sector_timer=None,
+        )
+        _LOGGER.debug("%s: expired unconfirmed selection menu", self.name)
+        self._push()
+
+    def _settle_menu(self, sample: float, source: str) -> None:
+        """Accept only docking evidence newer than this particular menu wake."""
+        if (
+            self._menu_sample is None or sample < self._menu_sample
+            or not self._unconfirmed_menu() or self._direct_state_seen
+            or self.data["live"]
+        ):
+            return
+        self._discard_unconfirmed_session()
+        self._dock_sample = sample
+        self.data["data_source"] = source
+        self._apply_state(4, track_session=False)
+        self._charger_state_fresh = True if source == DATA_SOURCE_CHARGER else None
+        _LOGGER.debug("%s: menu cleared by charging via %s", self.name, source)
+        self._push()
+
+    def live_field_available(self, key: str) -> bool:
+        """A reachable charger alone cannot refresh unrelated handle values."""
+        if key == "mode" and self._bridge_mode_pending:
+            return False
+        if key == "toothbrush_state" and self._charger_state_fresh is not None:
+            return self._charger_state_fresh
+        if key in {
+            "toothbrush_state", "time", "sector", "sector_timer", "mode",
+            "pressure", "motor_angle_raw", "motor_target_raw",
+        }:
+            return bool(
+                self._advertisement_available or self._direct_available or self.data["live"]
+            )
+        return self.available
 
     @callback
     def _async_unavailable(self, _service_info: BluetoothServiceInfoBleak) -> None:
@@ -1001,12 +1116,19 @@ class OralBLiveCoordinator:
         """Start session tracking from charger-native state."""
         self.data["data_source"] = DATA_SOURCE_CHARGER
         self.data["live"] = True
-        self.data["time"] = 0
+        # A reconnect must not publish a synthetic zero before the two
+        # continuation samples decide whether this is a new brushing session.
+        if self._pending_session is None:
+            self.data["time"] = 0
         self.data["sector"] = "no_sector"
         self.data["sector_timer"] = 0
         self._charger_timer_anchor = (0, time.monotonic())
         self._pacer_anchor = None
         self._apply_state(RUNNING_STATE, confirm_session=confirmed)
+        self._bridge_timer_suspect = False
+        self._bridge_sector_candidate = None
+        self._bridge_mode_pending = True
+        self._session_mode = None
         self._start_charger_ticker()
         self._push()
 
@@ -1018,6 +1140,9 @@ class OralBLiveCoordinator:
         self._advance_charger_timer()
         self._cancel_charger_ticker()
         self._apply_state(quiet_state)
+        self._charger_state_fresh = True if quiet_state == 4 else None
+        self._bridge_timer_suspect = False
+        self._bridge_sector_candidate = None
         self.data["live"] = False
         self._push()
 
@@ -1042,15 +1167,33 @@ class OralBLiveCoordinator:
             if self._apply_battery_status(raw, DATA_SOURCE_CHARGER):
                 self._mark_maintenance_sync_success()
         elif short_uuid == "FF07" and raw:
-            self._apply_mode(raw[0])
+            if MODES.get(raw[0]) not in (None, "off", "settings"):
+                self._apply_mode(raw[0])
         elif short_uuid == "FF08" and len(raw) >= 2:
             seconds = _decode_time(raw[0], raw[1])
-            self.data["time"] = seconds
-            self._charger_timer_anchor = (seconds, time.monotonic())
+            if raw[1] >= 60 or seconds > MAX_SESSION_SECONDS:
+                _LOGGER.debug("%s: invalid bridge timer %s", self.name, raw.hex())
+                return
+            # A physical stop opens the existing continuation/reset logic.
+            # Inside an uninterrupted stream a late timer cannot roll it back.
+            if (
+                self._session_active and self._session_confirmed
+                and self._pending_session is None and seconds < self._session_max_time
+            ):
+                self._bridge_timer_suspect = True
+                _LOGGER.debug(
+                    "%s: held bridge timer %s after %s", self.name, seconds, self._session_max_time
+                )
+                return
+            self._bridge_timer_suspect = False
             self._track_session_time(seconds, confirm_session=True)
-            self._update_pacer_progress()
+            self._charger_timer_anchor = (seconds, time.monotonic())
+            if self._pending_session is None or seconds >= self._pending_session.duration:
+                self.data["time"] = seconds
+                self._update_pacer_progress()
         elif short_uuid == "FF09" and len(raw) >= 3:
-            self._apply_ff09_sector(raw[0], raw[2], raw[1])
+            if self._accept_bridge_sector(raw[0], raw[2]):
+                self._apply_ff09_sector(raw[0], raw[2], raw[1])
         elif short_uuid == "FF0A":
             self._apply_smiley(raw, source=DATA_SOURCE_CHARGER)
         elif short_uuid == "FF0B" and raw:
@@ -1161,9 +1304,38 @@ class OralBLiveCoordinator:
             self._reset_session_sync_retry()
             self._push()
 
+    def _accept_bridge_sector(self, raw: int, total: int) -> bool:
+        """Require corroboration for a backward jump during a continuous run."""
+        if not self._session_active or not self._session_confirmed:
+            return True
+        if self._bridge_timer_suspect or self._pending_session is not None:
+            return False
+        previous = max(self._session_sectors, default=0)
+        if raw == 0xF0 and self.data.get("number_of_sectors") not in (None, total):
+            return False
+        if not previous:
+            return True
+        if raw == 0xF0:
+            self._bridge_sector_candidate = None
+            return False
+        quadrant = (raw & 7) + 1
+        candidate = (raw, total)
+        if (
+            raw != 0xFF and quadrant < previous
+            and candidate != self._bridge_sector_candidate
+        ):
+            self._bridge_sector_candidate = candidate
+            _LOGGER.debug("%s: held backward pacer sample %s", self.name, candidate)
+            return False
+        self._bridge_sector_candidate = None
+        return True
+
     def _advance_charger_timer(self) -> None:
         """Advance the displayed timer between two-second brush anchors."""
-        if not self._session_active or self._charger_timer_anchor is None:
+        if (
+            not self._session_active or self._charger_timer_anchor is None
+            or self._pending_session is not None
+        ):
             return
         anchor, observed = self._charger_timer_anchor
         estimated = anchor + int(time.monotonic() - observed)
@@ -2197,6 +2369,10 @@ class OralBLiveCoordinator:
         session_recorded = False
         previous_tracked = self._tracked_state_raw
         was_recent_tail_candidate = self._late_continuation_candidate is not None
+        self._charger_state_fresh = None
+        if raw != 8:
+            self._expired_menu_timer = None
+            self._cancel_menu_timer()
         self.data["state_raw"] = raw
         self.data["state"] = STATES.get(raw, f"unknown_state_{raw}")
 
@@ -2221,6 +2397,10 @@ class OralBLiveCoordinator:
             elif raw not in session_states and previous_tracked in session_states:
                 session_recorded = self._end_session()
 
+        if raw == 8:
+            if self.mode == CONNECTION_MODE_LIVE and self._direct_state_seen:
+                self._menu_sample = time.monotonic()
+            self._arm_menu_timer()
         if raw != RUNNING_STATE:
             self.data["sector"] = "no_sector"
             self.data["sector_timer"] = None
@@ -2594,6 +2774,11 @@ class OralBLiveCoordinator:
             and not self._session_generation_marked
         ):
             self._mark_session_generation()
+            if self.data["live"] and self._charger_timer_anchor is not None:
+                # The pause grace expired before the timer could prove a
+                # continuation. Release the previous display at this boundary.
+                self.data["time"] = self._charger_timer_anchor[0]
+                self._advance_charger_timer()
         if (
             self._session_active
             and self._session_face_generation != pending.face_generation
@@ -2695,7 +2880,7 @@ class OralBLiveCoordinator:
         self._session_pressure_force_total = 0
         self._session_pressure_force_samples = 0
         self._session_pressure_force_max = None
-        self._session_mode = self.data.get("mode")
+        self._session_mode = None if self._bridge_mode_pending else self.data.get("mode")
         self._last_pressure = None
         self._resume_timer_baseline = None
         self._resume_saw_selection_menu = (
@@ -2717,6 +2902,7 @@ class OralBLiveCoordinator:
     def _confirm_session(self) -> None:
         """Mark a provisional charger/menu observation as real brushing."""
         if self._session_active and not self._session_confirmed:
+            self._cancel_menu_timer()
             self._expire_late_continuation_candidate()
             if self._late_continuation_candidate is not None:
                 self._resume_finalized_session(
@@ -2879,7 +3065,9 @@ class OralBLiveCoordinator:
             face_generation=self._session_face_generation,
             start=self._session_start,
             duration=duration,
-            mode=self._session_mode or self.data.get("mode"),
+            mode=self._session_mode or (
+                None if self._bridge_mode_pending else self.data.get("mode")
+            ),
             sectors=set(self._session_sectors),
             high_pressure=self._session_high_pressure,
             low_pressure=self._session_low_pressure,
@@ -3057,6 +3245,7 @@ class OralBLiveCoordinator:
         self.data["mode"] = MODES.get(raw, f"mode_{raw}")
         if observed:
             self.observed_fields.add("mode")
+            self._bridge_mode_pending = False
         if self._session_active:
             self._session_mode = self.data["mode"]
 
@@ -3108,6 +3297,10 @@ class OralBLiveCoordinator:
             not self.data["pacer_configuration_read"]
             and total is not None
             and 1 <= total <= 8
+            and not (
+                self._session_active and self._session_confirmed
+                and total < max(self._session_sectors, default=0)
+            )
             and (not has_quadrant or quadrant_index < total)
             # Eight may describe capacity until FF26 or the brush actually
             # reaching the eighth sector confirms it.
@@ -3486,6 +3679,8 @@ class OralBLiveCoordinator:
 
     # --------------------------------------------------------------- update
     def _push(self) -> None:
+        if self._charger_state_fresh and not (self.charger and self.charger.available):
+            self._charger_state_fresh = False
         self.available = (
             self._advertisement_available
             or self._direct_available

@@ -210,6 +210,28 @@ The toothbrush can stop advertising while docked or inactive. During normal
 operation, readings retained while the brush is unreachable are marked with
 `assumed_state: true`.
 
+### Picking up and docking the brush
+
+In [v0.7.50b1](releases/v0.7.50b1.md), lifting the handle and opening
+`selection_menu` alone does not count as brushing. A fresh charging signal
+from the handle or its verified iO Sense clears an unconfirmed menu, even
+if the handle falls silent. Without fresh evidence, the menu clears after
+90 seconds. Home Assistant then shows `unknown` or `unavailable`, depending
+on connectivity. A power outage alone cannot confirm docking.
+
+For automations, a menu alone is inconclusive. Some handles stay in the
+menu while their brushing timer advances. The integration protects those
+sessions from expiry. A reachable charger by itself cannot make stale live
+brush readings current. Check `assumed_state` before using retained values.
+
+The bridge rechecks Mode during brushing. An earlier mode can remain visible
+as assumed while the current reading is missing. Last session can omit
+the mode until the handle supplies its saved record. After reconnecting,
+the timer may briefly hold its value while the brush confirms a continuation
+or a new session. [Issue #70](https://github.com/thomasgregg/oralb-ha/issues/70)
+
+### Restored readings and session history
+
 After a Home Assistant restart or integration reload, **Battery time remaining**,
 **Pacer sector count**, **Target duration**, and the last usable **Mode** can
 restore a saved value. Each restored reading stays assumed until the brush
@@ -803,8 +825,12 @@ Brush and charger clients are cleaned up even after a remote disconnect, and
 reconnection waits for pending cleanup. These fixes do not establish that every
 missed session or disconnect has the same cause. If problems continue, include
 the installed version, connection mode, adapter/proxy setup and an Oral-B Live
-debug log covering the failure. Detailed temporary beta timing traces are no
-longer emitted; normal debug logs remain available.
+debug log covering the failure. For an iO Sense timing or mode issue,
+enable debug logging for Oral-B Live before pickup. Include the time and
+time zone, observed mode, expected routine and the short log surrounding
+the event. Redact Bluetooth addresses and any personal details before
+posting. The beta logs bridge status and selected timer, mode and pacer
+samples at debug level.
 
 ### Entities remain unavailable
 

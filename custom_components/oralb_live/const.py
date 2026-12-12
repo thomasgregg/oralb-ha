@@ -125,6 +125,7 @@ STATES: dict[int, str] = {
 }
 
 RUNNING_STATE = 3
+MENU_EXPIRY_SECONDS = 90
 # Some iO firmware can advertise selection_menu for an entire short motor
 # session without ever exposing running. Treat both as provisional active
 # states; the coordinator requires a real running state or forward timer
