@@ -2,3 +2,8 @@
 # Let Core resolve the matching Bluetooth dependency stack.
 homeassistant
 pytest>=9,<10
+
+# Bluetooth imports USB discovery during test collection, before Home
+# Assistant can install the USB integration's optional dependencies.
+aiousbwatcher==1.1.2
+serialx==1.15.1
