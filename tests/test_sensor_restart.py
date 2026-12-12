@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntries
 from homeassistant.const import (
     ATTR_ASSUMED_STATE,
     ATTR_UNIT_OF_MEASUREMENT,
@@ -31,6 +32,9 @@ DESCRIPTIONS = {description.key: description for description in sensor.SENSORS}
 
 async def _home(config_dir):
     hass = HomeAssistant(str(config_dir))
+    # The entity registry waits for config entries during Core startup.
+    hass.config_entries = ConfigEntries(hass, {})
+    await hass.config_entries.async_initialize()
     entity.async_setup(hass)
     # Newer HA initializes the registry before loading it from storage.
     if setup := getattr(device_registry, "async_setup", None):
