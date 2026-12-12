@@ -822,7 +822,7 @@ derived two-read timings are:
 ### Live bridge timing
 
 The measurements above describe hardware benchmarks. The following policy
-applies to [v0.7.50b2](../releases/v0.7.50b2.md). A confirmed stream targets
+applies to [v0.7.50b3](../releases/v0.7.50b3.md). A confirmed stream targets
 one cycle per second. Each cycle requests pressure (`FF0B`) and at most one
 auxiliary value. A slow pair of requests stretches the cycle. No requests
 overlap and the bridge never adds a third read to catch up. Motion (`FF0D`)
@@ -843,9 +843,11 @@ Provisional polling does not consume startup slots.
 
 From cycle 19, timer and sector share the remaining slots in a repeating
 30-cycle schedule. Mode is rechecked even after a valid first reply because
-the handle can initially report the previous mode. A missing or unusable
-first sector response on a normal start moves a sector retry to cycle 4,
-battery to 6 and pacer configuration to 12. On a reconnect that already
+the handle can initially report the previous mode. On a normal start, an
+absent first sector reply, a reply shorter than three bytes or a full
+`0xF0` placeholder moves a sector retry to cycle 4, battery to 6 and pacer
+configuration to 12. A final-sector marker (`0xFF`) is valid. The retry
+keeps pressure and status slots intact. On a reconnect that already
 used timer attempts, battery and timer swap cycles 0 and 4 and the extra
 sector retry is omitted. See [polling.py](../custom_components/oralb_live/polling.py).
 
@@ -878,9 +880,18 @@ matching elapsed time can still recover a missed start.
 
 The two validators in [validation.py](../custom_components/oralb_live/validation.py)
 keep separate evidence for each stream. A timer rollback or advance beyond
-elapsed monotonic time plus five seconds needs corroboration. A consistent
-next reading corrects the anchor, and a repeated high value can confirm a
-forward jump. A normal sample on the original timeline clears the anomaly.
+elapsed monotonic time plus five seconds needs corroboration. The next
+reading must advance in step with elapsed time within two seconds of
+tolerance. Identical high replies cannot confirm a jump. During this check
+the display continues to tick and history keeps the last accepted time.
+
+Two delayed readings can advance together. After accepting a forward jump,
+the validator keeps the previous anchor for one more valid timer sample.
+If that sample returns to the original progression within two seconds,
+it corrects the display and the local duration immediately, even if the
+motor stops before another reply arrives. Other rollbacks still require
+corroboration. Neither check changes the polling schedule.
+
 When the start is unknown, the first timer can legitimately be high. A
 bad first reading may briefly appear until subsequent progress corrects it.
 

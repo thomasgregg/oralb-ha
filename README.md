@@ -91,6 +91,11 @@ The display advances locally between brush readings. A slow Bluetooth
 proxy can stretch each cycle, and very short changes can fall between
 samples. A suspicious timer reading never blocks a fresh sector update.
 
+In [v0.7.50b3](releases/v0.7.50b3.md), if the first sector reading says
+`no_sector` on a normal start, the bridge uses an early slot to try again.
+This helps capture the first interval on slow proxies. Repeating the same
+implausibly high timer value no longer confirms a jump in brushing time.
+
 Battery, pacer configuration and brush-head life can arrive later in
 the session. Battery still gets the first read when the motor stops.
 See [bridge timing](docs/protocol.md#live-bridge-timing) for the read order.

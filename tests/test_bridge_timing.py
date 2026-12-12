@@ -345,3 +345,99 @@ def test_known_start_or_resume_quarantines_first_implausible_high(resume):
             assert c.data["sessions_today"] == 1
             assert c.data["last_session_duration"] == base + 3
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("samples, expected", [
+    ((122, 122), 20),           # A duplicate adds no evidence before a stop.
+    ((122, 122, 122), 20),
+    ((122, 122, 32), 32),       # First good sample just before the stop.
+    ((122, 122, 32, 36), 36),
+    ((122, 126, 32), 32),       # Brief advancing burst on a stale timeline.
+    ((122, 126, 129), 129),     # Genuine forward correction.
+    ((122, 126, 1), 126),       # A random low is still untrusted.
+    ((122, 126, 129, 36), 129), # Old timeline expires after one reading.
+])
+def test_timer_evidence_at_stop(samples, expected):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            await read("FF08", bytes([0, 20]))
+            for elapsed, seconds in zip((5, 4, 3, 4), samples):
+                await h._advance(elapsed)
+                await read("FF08", bytes(divmod(seconds, 60)))
+                if seconds == 122:
+                    assert 20 < c.data["time"] < 40
+            await read("FF09", bytes([1, 0, 6]))
+            assert c.data["sector"] == "sector_2"
+            c._charger_session_ended()
+            await h._advance(21)
+            assert c.data["last_session_duration"] == expected
+            assert c.data["sessions_today"] == 1
+    asyncio.run(exercise())
+
+
+def test_duplicate_timer_can_recover_to_genuine_progress():
+    timer = TimerValidator()
+    assert timer.accept(20, 0)
+    assert not timer.accept(122, 5)
+    assert not timer.accept(122, 9)
+    assert timer.accepted == (20, 0)
+    assert timer.accept(125, 12)
+    assert timer.accept(128, 15)
+
+
+@pytest.mark.parametrize("latency", [0.33, 1.25, 1.4])
+@pytest.mark.parametrize("first, retry", [
+    (b"\xf0\x00\x01", True),
+    (b"\xf0\x00\x06", True),
+    (b"\x00\x00", True),
+    (b"\x00\x00\x06", False),
+    (b"\xff\x00\x06", False),  # FF means the configured last sector.
+])
+def test_first_sector_retry_uses_the_existing_slot(latency, first, retry):
+    async def exercise():
+        async with radio() as r:
+            c = r.h.c
+            r.response_delay = latency
+            r.brush_status[OWN] = 4
+            requests = []
+            sectors = []
+
+            def observe(client):
+                if client.command == ChargerCommand.BRUSH_PASSTHROUGH:
+                    requests.append(client.short_uuid)
+                elif client.command == ChargerCommand.BRUSH_STATUS:
+                    requests.append("BRUSH_STATUS")
+                return False
+
+            def sector():
+                sectors.append(r.elapsed)
+                if len(sectors) == 1:
+                    return first
+                elapsed = int(r.elapsed - sectors[0] + 6 * latency)
+                return bytes([min(5, elapsed // 20), elapsed % 20, 6])
+
+            r.drop_replies = observe
+            r.brush_values[OWN, "FF09"] = sector
+            r.brush_values[OWN, "FF05"] = bytes([63])
+            r.brush_values[OWN, "FF26"] = bytes([20] * 6)
+            c.async_start()
+            r.advert(OWN, bits=0x48)
+            await r.advance(45)
+            start = requests.index("FF0B")
+            live = requests[start:start + 26]
+            assert live[::2] == ["FF0B"] * 13
+            aux = live[1::2]
+            assert aux[3::5] == ["BRUSH_STATUS"] * 2
+            assert aux[2] == "FF09"
+            assert aux[4] == ("FF09" if retry else "FF05")
+            assert aux[6] == ("FF05" if retry else "FF26")
+            assert aux[12] == ("FF26" if retry else "FF09")
+            assert c.data["battery"] == 63
+            assert c.data["sector_times"] == [20] * 6
+            if retry:
+                assert sectors[1] - sectors[0] == pytest.approx(2 * max(1, 2 * latency))
+                assert 1 in c._session_sectors
+    asyncio.run(exercise())

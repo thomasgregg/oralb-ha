@@ -14,24 +14,33 @@ class TimerValidator:
     accepted: tuple[int, float] | None = None
     candidate: tuple[int, float] | None = None
 
+    # Keep one sample of context after a forward correction. Two delayed
+    # packets can themselves advance at the expected rate.
+    _prior_anchor: tuple[int, float] | None = None
+
     def accept(self, seconds: int, now: float) -> bool:
-        """Hold an isolated rollback or spike until the next coherent reading."""
+        """Require progress to confirm an implausible change of timeline."""
+        prior, self._prior_anchor = self._prior_anchor, None
         if self.accepted is not None:
             previous, observed = self.accepted
-            limit = now - observed + SESSION_TIMER_RESET_MAX_SECONDS
-            if seconds < previous or seconds - previous > limit:
+            jumped = seconds - previous > now - observed + SESSION_TIMER_RESET_MAX_SECONDS
+            # Immediately after a jump, trust a return to the original clock
+            # only if it matches elapsed time within proxy and rounding jitter.
+            recovered = (
+                prior is not None and prior[0] < seconds < previous
+                and abs(seconds - prior[0] - (now - prior[1])) <= 2
+            )
+            if jumped or (seconds < previous and not recovered):
                 candidate = self.candidate
                 self.candidate = (seconds, now)
-                # Progress on the new timeline confirms a correction. Allow
-                # integer rounding and differing request latency on the proxy.
                 if candidate is None:
                     return False
                 delta = seconds - candidate[0]
-                repeated_high = seconds > previous and delta == 0
-                if not repeated_high and (
-                    delta <= 0 or abs(delta - (now - candidate[1])) > 2
-                ):
+                # Duplicate replies are not independent evidence of progress.
+                if delta <= 0 or abs(delta - (now - candidate[1])) > 2:
                     return False
+                if jumped:
+                    self._prior_anchor = self.accepted
         self.accepted = (seconds, now)
         self.candidate = None
         return True

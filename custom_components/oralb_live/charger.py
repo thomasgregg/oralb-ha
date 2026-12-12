@@ -1041,7 +1041,11 @@ class IOSenseBridge:
                     else:
                         value = await self._async_passthrough(action)
                         if action == "FF09" and live_tick == 2:
-                            first_sector_missing = not value or len(value) < 3
+                            # F0 is a full-length "no sector" placeholder.
+                            # FF, in contrast, is the configured final sector.
+                            first_sector_missing = (
+                                not value or len(value) < 3 or value[0] == 0xF0
+                            )
                         if action in {"FF07", "FF08", "FF09", "FF26"}:
                             _LOGGER.debug(
                                 "iO Sense %s stream %s tick %s %s=%s",

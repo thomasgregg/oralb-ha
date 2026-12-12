@@ -264,6 +264,12 @@ virtual clock and simulated Bluetooth replies.
   reply. Drop the first sector response and return a stale initial mode.
   Verify the pressure sequence, corrected mode, battery, schedule, actual
   sector observations, session count and locally saved duration.
+- Exercise missing, truncated and `0xF0` first replies, plus valid first
+  and final sectors, with up to 1.4 seconds of latency per request.
+  Check the retry slot and verify the pressure, stop, battery and pacer reads.
+- Stop after duplicate spikes and after a brief burst of advancing stale
+  values. Verify that the first good reading restores the local duration,
+  that a genuine correction sticks and that the old anchor expires.
 - Inject isolated timer spikes, backwards sectors and empty pacer samples.
   Confirm that unrelated fields still update, a real correction sticks and
   extrapolated display time never inflates the saved duration.

@@ -746,7 +746,9 @@ def test_expired_scanner_history_does_not_interrupt_live_charger_link():
             # already-open GATT client can still carry live data.
             r.h.manager._async_check_unavailable()
             assert r.h.manager.async_ble_device_from_address(OWN, True) is None
-            r.brush_values[OWN, "FF08"] = b"\x00\x37"
+            # Supply advancing native evidence while scanner history is absent.
+            # Two identical implausible jumps no longer prove clock progress.
+            r.brush_values[OWN, "FF08"] = lambda: bytes(divmod(46 + int(r.elapsed), 60))
             await r.advance(9)
             assert bridge._client is client
             assert client.is_connected
