@@ -2,19 +2,22 @@
 
 CI runs the complete suite once on the latest stable Home Assistant Core.
 It reads the [stable channel](https://version.home-assistant.io/stable.json)
-on every run and installs that exact Core version. If the Python version
-cannot run it, the job fails so we can update the runner. See the
+on every run and installs that exact Core version with the dependency
+constraints from the matching Core tag. A regression test compares the
+installed Bleak and habluetooth versions with Core's Bluetooth manifest.
+If the runner's Python version cannot run Core, the job fails. See the
 [installation requirements](../README.md#requirements) for the minimum
 Core version that Oral-B Live supports.
 
-For a local run, use a fresh Python 3.14 environment and the same stable
-Core release as CI. To reproduce a previous run, use the version printed
-in its installation step.
+For a local run, use Python 3.14 (at least 3.14.2) and the same stable
+Core release as CI. To reproduce a previous run, use the Core version
+printed in its installation step.
 
 ```bash
 python3.14 -m venv .venv-test
 version=$(curl -fsSL https://version.home-assistant.io/stable.json | .venv-test/bin/python -c 'import json, sys; print(json.load(sys.stdin)["homeassistant"]["default"])')
-.venv-test/bin/python -m pip install --upgrade -r requirements-test.txt "homeassistant==$version"
+.venv-test/bin/python -m pip install --upgrade -r requirements-test.txt "homeassistant==$version" \
+  --constraint "https://raw.githubusercontent.com/home-assistant/core/$version/homeassistant/package_constraints.txt"
 .venv-test/bin/python -m pip check
 .venv-test/bin/python -m pytest
 ```

@@ -1,11 +1,10 @@
-# CI selects the exact Home Assistant Core version from its stable channel.
-# Let Core resolve the matching Bluetooth dependency stack.
+# CI and the local instructions select the same Core release and use its
+# homeassistant/package_constraints.txt for the versions of these packages.
 homeassistant
 pytest>=9,<10
 
-# Bluetooth imports USB discovery during test collection, before Home
-# Assistant can install the USB integration's optional dependencies.
-aiousbwatcher==1.1.2
-serialx==1.15.1
-# USB discovery imports the Supervisor API for serial port ownership.
-aiohasupervisor==0.11.0
+# Bluetooth imports USB discovery and the Supervisor API during collection,
+# before Home Assistant can install the integrations' optional dependencies.
+aiousbwatcher
+serialx
+aiohasupervisor

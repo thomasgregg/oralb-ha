@@ -27,7 +27,8 @@ jobs:
         run: |
           version=$(curl -fsSL --retry 3 https://version.home-assistant.io/stable.json | jq -er '.homeassistant.default')
           echo "Testing Home Assistant Core $version"
-          python -m pip install --upgrade -r requirements-test.txt "homeassistant==$version"
+          python -m pip install --upgrade -r requirements-test.txt "homeassistant==$version" \
+            --constraint "https://raw.githubusercontent.com/home-assistant/core/$version/homeassistant/package_constraints.txt"
           python -m pip check
       - name: Validate release notes
         run: python tools/check_release_notes.py
