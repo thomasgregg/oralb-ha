@@ -770,3 +770,51 @@ def test_simultaneous_first_record_reads_count_once():
                 release.set()
                 await asyncio.gather(first, second)
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("gap", [45, 90, 120, 121])
+@pytest.mark.parametrize("missed_first", [False, True])
+@pytest.mark.parametrize("reload", [False, True])
+def test_disjoint_retained_session_never_consumes_the_observed_one(gap, missed_first, reload):
+    async def exercise():
+        async with _brush() as h:
+            first = h.clock.utcnow()
+            second = first + timedelta(seconds=gap)
+            if missed_first:
+                await h._advance(gap)
+                await _complete(h, 60, face=6)
+                record = _record(first, 45, FIRST_ID)
+            else:
+                await _complete(h, 45)
+                await h._advance(gap + 60)
+                record = _record(second, 60)
+            if reload:
+                await _reload(h)
+            await _recover(h, record)
+            data = h.c.data
+            assert data["sessions_today"] == 2
+            assert data["last_session_start"] == second
+            assert data["last_session_duration"] == 60
+            if missed_first:
+                assert data["last_session_display_face"] == "special_6"
+                assert data["last_session_id"] is None
+            else:
+                assert data["last_session_display_face"] is None
+                assert data["last_session_id"] == SECOND_ID
+            await _recover(h, _record(second, 60))
+            assert data["sessions_today"] == 2
+            assert data["last_session_id"] == SECOND_ID
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("offset", [-5, 5])
+def test_overlapping_record_with_clock_drift_still_refines_one_session(offset):
+    async def exercise():
+        async with _brush() as h:
+            observed = await _complete(h, 58)
+            corrected = observed + timedelta(seconds=offset)
+            await _recover(h, _record(corrected, 60))
+            assert h.c.data["sessions_today"] == 1
+            assert h.c.data["last_session_start"] == corrected
+            assert h.c.data["last_session_duration"] == 60
+    asyncio.run(exercise())

@@ -257,3 +257,109 @@ def test_missing_mode_does_not_copy_previous_session_or_late_advertisement():
             assert c.data["mode"] == "whiten"
             assert c.data["last_session_mode"] is None
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("gap", [1, 2, 3])
+@pytest.mark.parametrize("timer", ["reset", "continue", "single_low"])
+def test_dock_and_pickup_between_status_polls(gap, timer):
+    async def exercise():
+        async with radio() as r:
+            c = r.h.c
+            r.brush_status[OWN] = 4
+            lows = []
+
+            def clock():
+                n = int(r.elapsed)
+                if n >= 59 + gap and (
+                    timer == "reset" or (timer == "single_low" and not lows)
+                ):
+                    lows.append(n)
+                    n -= 59 + gap
+                return bytes(divmod(n, 60))
+
+            r.brush_values[OWN, "FF08"] = clock
+            r.brush_values[OWN, "FF0B"] = b"\x01"
+            c.async_start()
+            r.advert(OWN, bits=0x48)
+            await r.advance(59)
+            assert c.data["live"] and c.data["state"] == "running"
+            r.advert(OWN, bits=0x50)
+            await r.advance(gap)
+            r.advert(OWN, bits=0x48)
+            assert not c.data["sessions_today"]
+            await r.advance(24)
+            assert c.data["live"] and len(r.clients[OWN]) == 1
+            if timer == "reset":
+                assert len(lows) >= 2
+                assert c.data["sessions_today"] == 1
+                assert 50 <= c.data["last_session_duration"] <= 60
+                assert 20 <= c.data["time"] <= 25
+            else:
+                assert not c.data["sessions_today"] and c.data["time"] >= 80
+            r.brush_status[OWN] = 3
+            await r.advance(28)
+            assert c.data["sessions_today"] == (2 if timer == "reset" else 1)
+            assert c.data["state"] == "charging"
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("unknown", [0xFF, 0xFE])
+@pytest.mark.parametrize("still_reading", [True, False])
+def test_unknown_status_only_keeps_stream_if_brush_still_answers(unknown, still_reading):
+    async def exercise():
+        async with radio() as r:
+            c = r.h.c
+            r.brush_status[OWN] = 4
+            r.brush_values[OWN, "FF08"] = lambda: bytes(divmod(int(r.elapsed), 60))
+            c.async_start()
+            r.advert(OWN, bits=0x48)
+            await r.advance(30)
+            first = r.clients[OWN][0]
+            assert c.data["live"] and not first.released
+            r.brush_status[OWN] = unknown
+            if not still_reading:
+                r.brush_values.clear()
+                r.advert(OWN, bits=0x50)
+            await r.advance(6)
+            assert c.data["live"] and not first.released
+            await r.advance(40)
+            assert first.released is not still_reading
+            assert c.data["live"] is still_reading
+            if still_reading:
+                assert c.data["time"] >= 74 and not c.data["sessions_today"]
+            else:
+                assert c.data["sessions_today"] == 1
+                assert 20 <= c.data["last_session_duration"] <= 30
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("quiet", [0, 2])
+@pytest.mark.parametrize("source", ["native", "advertisement"])
+def test_verified_dock_after_motor_idle_without_handle_advertisement(quiet, source):
+    async def exercise():
+        async with radio() as r:
+            c, b = r.h.c, r.bridge
+            r.brush_status[OWN] = 4
+            r.brush_values[OWN, "FF08"] = b"\x00\x1e"
+            c.async_start()
+            r.advert(OWN, bits=0x48)
+            await r.advance(10)
+            stale = r.h.clock.now
+            await r.advance(1)
+            r.brush_status[OWN] = quiet
+            status(b, quiet)
+            assert c.data["state"] == "idle"
+            status(b, 3, stale)
+            r.advert(NEIGHBOR, bits=0x50)
+            assert c.data["state"] == "idle"
+            await r.advance(1)
+            r.brush_status[OWN] = 3
+            if source == "native":
+                status(b, 3)
+            else:
+                r.advert(OWN, bits=0x50)
+            assert c.data["state"] == "charging" and not assumed(c)
+            await r.advance(22)
+            assert c.data["sessions_today"] == 1
+            assert c.data["last_session_duration"] == 30
+    asyncio.run(exercise())

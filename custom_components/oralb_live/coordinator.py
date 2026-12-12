@@ -146,6 +146,18 @@ def _decode_time(hi: int, lo: int) -> int:
     return hi * 60 + lo
 
 
+def _matches_observation(
+    start: datetime, duration: int, observed: datetime, observed_duration: int | None
+) -> bool:
+    """Allow clock drift without merging two disjoint brushing intervals."""
+    offset = (start - observed).total_seconds()
+    if abs(offset) > SESSION_RECONCILE_WINDOW_SECONDS:
+        return False
+    if offset < 0:
+        return -offset < duration
+    return observed_duration is None or offset < observed_duration
+
+
 @dataclass
 class _PendingSession:
     """A physically stopped session awaiting its logical boundary."""
@@ -264,6 +276,9 @@ class OralBLiveCoordinator:
         self._menu_sample: float | None = None
         self._expired_menu_timer: tuple[float, int] | None = None
         self._dock_sample: float | None = None
+        self._bridge_idle_since: float | None = None
+        self._live_dock: float | None = None
+        self._live_pickup: float | None = None
         self._charger_state_fresh: bool | None = None
         self._bridge_mode_pending = False
         self._bridge_timer = TimerValidator()
@@ -309,7 +324,7 @@ class OralBLiveCoordinator:
         self._session_pressure_force_max: int | None = None
         self._session_mode: str | None = None
         self._last_pressure: str | None = None
-        self._pending_passive_sessions: list[Any] = []
+        self._pending_passive_sessions: list[tuple[datetime, int]] = []
         self._pending_session: _PendingSession | None = None
         self._session_finalize_task: asyncio.Task | None = None
         self._session_pause_grace_seconds = SESSION_PAUSE_GRACE_SECONDS
@@ -657,6 +672,8 @@ class OralBLiveCoordinator:
 
     def _observe_pickup(self, sample: float) -> None:
         """A verified charging-to-connected edge invalidates stale charging."""
+        if self._live_dock is not None and sample > self._live_dock:
+            self._live_pickup = sample
         if (
             self.data["state_raw"] != 4 or self._dock_sample is None
             or sample <= self._dock_sample or self._stopping
@@ -687,9 +704,24 @@ class OralBLiveCoordinator:
             self._push()
 
     def _settle_menu(self, sample: float, source: str) -> None:
-        """A fresh dock report can still resolve an expired, unknown menu."""
+        """Resolve a quiet state or remember a dock between live status polls."""
+        if self._stopping or self._direct_state_seen:
+            return
+        if self.data["live"] or (self.charger and self.charger.confirmed):
+            timer = self._bridge_timer.accepted
+            if (
+                source == DATA_SOURCE_CHARGER and self.charger and self.charger.confirmed
+                and timer is not None and sample > timer[1]
+                and (self._live_dock is None or sample > self._live_dock)
+                and (self._live_pickup is None or sample > self._live_pickup)
+            ):
+                self._live_dock = sample
+                self._live_pickup = None
+            return
         wake = self._menu_sample
-        if self.data["state_raw"] is None:
+        if self.data["state_raw"] == 2 and source == DATA_SOURCE_CHARGER:
+            wake = self._bridge_idle_since
+        elif self.data["state_raw"] is None:
             wake = self._expired_menu_sample
             if wake is None:
                 wake = self._pickup_sample
@@ -700,11 +732,7 @@ class OralBLiveCoordinator:
             ):
                 self._dock_sample = sample
             return
-        if (
-            wake is None or sample < wake or self._stopping
-            or self._direct_state_seen or self.data["live"]
-            or (self.charger and self.charger.confirmed)
-        ):
+        if wake is None or sample < wake:
             return
         self._discard_unconfirmed_session()
         self._dock_sample = sample
@@ -1204,6 +1232,7 @@ class OralBLiveCoordinator:
         takeover = self._session_active and self._session_confirmed
         fresh_menu = self.data["state_raw"] == 8 and not takeover and pending is None
         now = time.monotonic()
+        self._live_dock = self._live_pickup = None
         self._bridge_resumed_at = now if pending else None
         seconds = (self.data.get("time") or 0) if pending or takeover else 0
         self.data["time"] = seconds
@@ -1242,6 +1271,9 @@ class OralBLiveCoordinator:
         self._advance_charger_timer()
         self._cancel_charger_ticker()
         self._apply_state(quiet_state)
+        if quiet_state == 2:
+            self._bridge_idle_since = time.monotonic()
+        self._live_dock = self._live_pickup = None
         self._charger_state_fresh = True if quiet_state == 4 else None
         self._bridge_timer = TimerValidator()
         self._bridge_sector = SectorValidator()
@@ -1293,11 +1325,32 @@ class OralBLiveCoordinator:
                         # The tracker itself needs both reset samples. Do not
                         # consume the first one in a second rollback filter.
                         self._bridge_timer = TimerValidator()
+                candidate = self._bridge_timer.candidate
                 if not self._bridge_timer.accept(seconds, now):
                     _LOGGER.debug("%s: held suspect bridge timer %s", self.name, seconds)
                     return
                 corrected = previous is not None and seconds < previous[0] and pending is None
-                if corrected:
+                dock, pickup = self._live_dock, self._live_pickup
+                if pickup is not None:
+                    self._live_dock = self._live_pickup = None
+                if (
+                    corrected and dock is not None and pickup is not None
+                    and previous[1] < dock < pickup
+                    and candidate is not None and candidate[1] >= pickup
+                    and previous[0] - seconds > SESSION_TIMER_RESET_MAX_SECONDS
+                    and seconds <= now - pickup + SESSION_TIMER_RESET_MAX_SECONDS
+                ):
+                    # The motor stopped and restarted between status reads.
+                    # Only a validated reset after both edges separates runs.
+                    self._end_session(last_passive_sample=dock)
+                    self._bridge_mode_pending = True
+                    self._bridge_join = self._bridge_resumed_at = None
+                    self._bridge_sector = SectorValidator()
+                    self.data.update(sector="no_sector", sector_timer=0)
+                    self._pacer_anchor = None
+                    self._begin_session(confirmed=True, initial_seconds=seconds)
+                    self._start_charger_ticker()
+                elif corrected:
                     # Two coherent readings corrected a stale high anchor.
                     self._session_max_time = seconds
                 if self._bridge_join is not None and (previous is None or corrected):
@@ -2318,14 +2371,15 @@ class OralBLiveCoordinator:
             and self._pending_passive_sessions
         ):
             candidate = min(
-                self._pending_passive_sessions,
-                key=lambda value: abs((start - value).total_seconds()),
+                (
+                    entry for entry in self._pending_passive_sessions
+                    if _matches_observation(start, duration, *entry)
+                ),
+                key=lambda entry: abs((start - entry[0]).total_seconds()),
+                default=None,
             )
-            if (
-                abs((start - candidate).total_seconds())
-                <= SESSION_RECONCILE_WINDOW_SECONDS
-            ):
-                matched_passive_start = candidate
+            if candidate is not None:
+                matched_passive_start = candidate[0]
 
         legacy_duplicate = (
             not self._session_record_keys
@@ -2371,7 +2425,7 @@ class OralBLiveCoordinator:
             refines_same_timestamp or matched_passive_start is not None
         )
         if matched_passive_start is not None:
-            self._pending_passive_sessions.remove(matched_passive_start)
+            self._pending_passive_sessions.remove(candidate)
         elif (
             not refines_same_timestamp
             and previous_start is not None
@@ -2379,9 +2433,8 @@ class OralBLiveCoordinator:
         ):
             # After an integration reload only the most recent passive session
             # is restored, not the in-memory queue.
-            reconciles_passive_session = (
-                abs((start - previous_start).total_seconds())
-                <= SESSION_RECONCILE_WINDOW_SECONDS
+            reconciles_passive_session = _matches_observation(
+                start, duration, previous_start, current_duration
             )
 
         if not reconciles_passive_session:
@@ -2478,6 +2531,7 @@ class OralBLiveCoordinator:
         previous_tracked = self._tracked_state_raw
         was_recent_tail_candidate = self._late_continuation_candidate is not None
         self._charger_state_fresh = None
+        self._bridge_idle_since = None
         self._expired_menu_sample = None
         self._pickup_sample = None
         if raw != 8:
@@ -2874,8 +2928,15 @@ class OralBLiveCoordinator:
             if self.data.get("last_session_source") is None:
                 self.data["last_session_source"] = pending.source
         if not was_counted:
-            self._pending_passive_sessions.append(pending.start)
+            self._pending_passive_sessions.append((pending.start, pending.duration))
             self._pending_passive_sessions = self._pending_passive_sessions[-10:]
+        else:
+            # A late continuation can lengthen a still-unmatched observation.
+            self._pending_passive_sessions = [
+                (start, max(duration, pending.duration)) if start == pending.start
+                else (start, duration)
+                for start, duration in self._pending_passive_sessions
+            ]
 
         pending.counted = True
         self._recent_finalized_session = replace(

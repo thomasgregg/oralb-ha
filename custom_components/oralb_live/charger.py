@@ -27,6 +27,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .charger_protocol import (
+    ACTIVE_BRUSH_SESSION_STATES,
     CHARGER_SNAPSHOT_COMMANDS,
     IOSENSE_BRUSH_READ,
     IOSENSE_COMMAND_UUID,
@@ -37,6 +38,7 @@ from .charger_protocol import (
     IOSENSE_SERVICE_UUID,
     IOSENSE_STATUS_UUID,
     IOSENSE_WRITE_UUID,
+    QUIET_BRUSH_STATES,
     ChargerCommand,
     ChargerPacket,
     build_charger_get,
@@ -875,7 +877,19 @@ class IOSenseBridge:
             and packet.command in {ChargerCommand.BRUSH_STATUS, ChargerCommand.SESSION_STATUS}
         ):
             return
-        if isinstance(response, ChargerPacket) or (response["success"] and response["data"]):
+        # Unknown status completes the request, but cannot prove the brush
+        # is still reachable when every passthrough read is failing.
+        if isinstance(response, ChargerPacket):
+            useful = (
+                packet.command == ChargerCommand.BRUSH_STATUS
+                and packet.value in ACTIVE_BRUSH_SESSION_STATES | QUIET_BRUSH_STATES
+            ) or (
+                packet.command == ChargerCommand.SESSION_STATUS
+                and packet.value in {"active_running", "active_idle", "inactive"}
+            )
+        else:
+            useful = response["success"] and response["data"]
+        if useful:
             self._last_live_response_monotonic = time.monotonic()
         future.set_result(response)
         if self.address is not None and packet.operation == IOSENSE_GET:
@@ -910,7 +924,7 @@ class IOSenseBridge:
             ChargerCommand.SESSION_STATUS,
             ChargerCommand.BRUSH_STATUS,
         }:
-            if packet.value in {"not_connected", "idle", "charging", "run", "pre_run"}:
+            if packet.value in ACTIVE_BRUSH_SESSION_STATES | QUIET_BRUSH_STATES:
                 self._active_retries_remaining = 0
                 self._cancel_retry_timer()
             running = resolve_charger_session_running(
