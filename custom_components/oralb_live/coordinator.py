@@ -314,6 +314,7 @@ class OralBLiveCoordinator:
         self._session_finalize_task: asyncio.Task | None = None
         self._session_pause_grace_seconds = SESSION_PAUSE_GRACE_SECONDS
         self._resume_timer_baseline: int | None = None
+        self._resume_at_deadline: _PendingSession | None = None
         self._resume_saw_selection_menu = False
         self._session_generation_marked = False
         self._session_started_via_selection_menu = False
@@ -342,8 +343,8 @@ class OralBLiveCoordinator:
         # state.  A cached advertisement may seed the latter after restart,
         # but must not consume the next genuine state transition.
         self._tracked_state_raw: int | None = None
-        self._last_passive_session_at: float | None = None
-        self._passive_reset_baseline: int | None = None
+        self._last_motor_sample_at: float | None = None
+        self._gap_reset_baseline: int | None = None
         # --- charger-priority sync state ---
         self._sync_task: asyncio.Task | None = None
         self._sync_wakeup: asyncio.TimerHandle | None = None
@@ -374,6 +375,7 @@ class OralBLiveCoordinator:
         self._last_session_restore_complete = False
         self._last_protocol6_session_record: bytes | None = None
         self._charger_timer_anchor: tuple[int, float] | None = None
+        self._bridge_join: tuple[datetime, float] | None = None
         self._charger_tick_task: asyncio.Task | None = None
         self._pacer_anchor: tuple[int, int, int] | None = None
         self._pacer_count_from_advertisement = False
@@ -438,6 +440,12 @@ class OralBLiveCoordinator:
             self._reconnect_task = self.hass.async_create_background_task(
                 self._reconnect_loop(), "oralb_live_reconnect_loop"
             )
+
+    @callback
+    def publish_stopped_session(self) -> None:
+        """Publish a physical stop before HA snapshots and removes the sensors."""
+        if not (self._session_active and self._session_confirmed) and self._finalize_pending_session():
+            self._push()
 
     async def async_stop(self) -> None:
         self._stopping = True
@@ -540,6 +548,9 @@ class OralBLiveCoordinator:
             self._dock_sample = sample
         self._expired_menu_sample = None
         seconds = _decode_time(payload[ADV_IDX_TIME_HI], payload[ADV_IDX_TIME_LO])
+        if payload[ADV_IDX_TIME_LO] >= 60 or seconds > MAX_SESSION_SECONDS:
+            # Keep the state edge even when its timer bytes are unusable.
+            seconds = self._session_max_time if self._session_active else 0
         expired, self._expired_menu_timer = self._expired_menu_timer, None
         if (
             track_session and expired and state_raw in {9, 10}
@@ -551,7 +562,7 @@ class OralBLiveCoordinator:
             # A matching summary proves progress even after the UI timeout.
             self._begin_session(confirmed=True, initial_seconds=seconds)
             self._tracked_state_raw = RUNNING_STATE
-        if track_session and self._hold_if_passive_timer_reset(state_raw, seconds):
+        if track_session and self._hold_if_timer_reset(state_raw, seconds):
             self._push()
             return
         self.data["data_source"] = DATA_SOURCE_ADVERTISEMENT
@@ -560,7 +571,8 @@ class OralBLiveCoordinator:
         self.data["time"] = seconds
         # Capture the final timer from a quiet advertisement before the state
         # transition ends the session.
-        self._track_session_time(self.data["time"], confirm_session=track_session)
+        if self._session_active or state_raw not in PASSIVE_SESSION_ACTIVE_STATES:
+            self._track_session_time(self.data["time"], confirm_session=track_session)
         self._apply_state(
             state_raw,
             track_session=track_session,
@@ -584,12 +596,8 @@ class OralBLiveCoordinator:
             payload[ADV_IDX_SECTOR_TIMER],
             track_session=track_session,
         )
-        if (
-            track_session
-            and self.mode != CONNECTION_MODE_LIVE
-            and self._session_active
-        ):
-            self._last_passive_session_at = time.monotonic()
+        if track_session and self._session_active:
+            self._last_motor_sample_at = time.monotonic()
         self._push()
 
         if self._stopping or not track_session:
@@ -687,8 +695,8 @@ class OralBLiveCoordinator:
                 wake = self._pickup_sample
         elif not self._unconfirmed_menu():
             if (
-                self.data["state_raw"] == 4 and self._dock_sample is not None
-                and sample > self._dock_sample and not self._stopping
+                self.data["state_raw"] == 4 and not self._stopping
+                and (self._dock_sample is None or sample > self._dock_sample)
             ):
                 self._dock_sample = sample
             return
@@ -727,13 +735,13 @@ class OralBLiveCoordinator:
             return
         self._advertisement_available = False
         # Losing advertisements is normal while a live connection owns the
-        # slot. For a passive session, the last motor sample bounds a missed stop.
+        # slot. Once detached, either transport can bound a missed stop.
         if (
             not self._direct_state_seen
             and not self.data["live"]
             and not (self.charger and self.charger.session_running)
         ):
-            last_sample = self._last_passive_session_at
+            last_sample = self._last_motor_sample_at
             if (
                 self._session_active
                 and self._session_confirmed
@@ -748,9 +756,9 @@ class OralBLiveCoordinator:
                 self._discard_unconfirmed_session()
         self._push()
 
-    def _hold_if_passive_timer_reset(self, state: int, seconds: int) -> bool:
+    def _hold_if_timer_reset(self, state: int, seconds: int) -> bool:
         """Wait for forward progress after a possible reset without a stop edge."""
-        last_sample = self._last_passive_session_at
+        last_sample = self._last_motor_sample_at
         if (
             last_sample is None
             or not self._session_active
@@ -760,10 +768,10 @@ class OralBLiveCoordinator:
             or time.monotonic() - last_sample < self._session_pause_grace_seconds
             or self._session_max_time <= SESSION_TIMER_RESET_MAX_SECONDS
         ):
-            self._passive_reset_baseline = None
+            self._gap_reset_baseline = None
             return False
 
-        baseline = self._passive_reset_baseline
+        baseline = self._gap_reset_baseline
         if baseline is not None and baseline < seconds < self._session_max_time:
             _LOGGER.debug("%s: observed a new brush timer after a missed stop", self.name)
             self._end_session(last_passive_sample=last_sample)
@@ -774,9 +782,9 @@ class OralBLiveCoordinator:
             )
             return False
         if 0 <= seconds <= SESSION_TIMER_RESET_MAX_SECONDS:
-            self._passive_reset_baseline = seconds
+            self._gap_reset_baseline = seconds
             return True
-        self._passive_reset_baseline = None
+        self._gap_reset_baseline = None
         return False
 
     def _discard_unconfirmed_session(self) -> None:
@@ -784,8 +792,8 @@ class OralBLiveCoordinator:
         if not self._session_active or self._session_confirmed:
             return
         self._session_active = False
-        self._last_passive_session_at = None
-        self._passive_reset_baseline = None
+        self._last_motor_sample_at = None
+        self._gap_reset_baseline = None
         self._session_started_monotonic = None
         self._session_timer_baseline = None
         self._session_max_time = 0
@@ -1104,20 +1112,27 @@ class OralBLiveCoordinator:
         ):
             self._mark_direct_sample(uuid)
         if uuid == CHAR_BRUSH_TIME and len(payload) >= 2:
-            self.data["time"] = _decode_time(payload[0], payload[1])
+            seconds = _decode_time(payload[0], payload[1])
+            if payload[1] >= 60 or seconds > MAX_SESSION_SECONDS:
+                return
+            if self._session_active:
+                if self._hold_if_timer_reset(RUNNING_STATE, seconds):
+                    return
+                self._last_motor_sample_at = self._last_activity
+            self.data["time"] = seconds
             if self._direct_state_seen and self._unconfirmed_menu():
-                seconds = self.data["time"]
-                if payload[1] < 60 and seconds <= MAX_SESSION_SECONDS:
-                    if self._direct_menu_seconds is not None and seconds > self._direct_menu_seconds:
-                        self._menu_sample = time.monotonic()
-                        self._arm_menu_timer()
-                    self._direct_menu_seconds = seconds
+                if self._direct_menu_seconds is not None and seconds > self._direct_menu_seconds:
+                    self._menu_sample = time.monotonic()
+                    self._arm_menu_timer()
+                self._direct_menu_seconds = seconds
             self._track_session_time(self.data["time"], confirm_session=True)
             self._update_pacer_progress()
         elif uuid == CHAR_STATE and payload:
             self._direct_state_seen = True
             self.data["data_source"] = DATA_SOURCE_DIRECT
             self._apply_state(payload[0])
+            if self._session_active and self._last_motor_sample_at is None:
+                self._last_motor_sample_at = self._last_activity
             if payload[0] in RELEASE_STATES:
                 self._schedule_release()
             elif payload[0] in AWAKE_STATES:
@@ -1203,6 +1218,11 @@ class OralBLiveCoordinator:
             # Even a continuing timer cannot have advanced by more than
             # the pause window. Lower reset samples go to the tracker below.
             baseline = (pending.duration, now - self._session_pause_grace_seconds)
+        self._bridge_join = (
+            (self._session_start, now)
+            if baseline is None and not self._session_started_via_selection_menu
+            else None
+        )
         self._bridge_timer = TimerValidator(accepted=baseline)
         self._bridge_sector = SectorValidator()
         self._continuation_reads = 0
@@ -1224,6 +1244,7 @@ class OralBLiveCoordinator:
         self._bridge_timer = TimerValidator()
         self._bridge_sector = SectorValidator()
         self._bridge_resumed_at = None
+        self._bridge_join = None
         self.data["live"] = False
         self._push()
 
@@ -1273,9 +1294,17 @@ class OralBLiveCoordinator:
                 if not self._bridge_timer.accept(seconds, now):
                     _LOGGER.debug("%s: held suspect bridge timer %s", self.name, seconds)
                     return
-                if previous and seconds < previous[0] and pending is None:
+                corrected = previous is not None and seconds < previous[0] and pending is None
+                if corrected:
                     # Two coherent readings corrected a stale high anchor.
                     self._session_max_time = seconds
+                if self._bridge_join is not None and (previous is None or corrected):
+                    # Only the native clock can date a late join. Subtract the
+                    # read delay and undo the estimate if that clock rolls back.
+                    joined, observed = self._bridge_join
+                    offset = max(0, seconds - round(now - observed))
+                    self._session_start = joined - timedelta(seconds=offset)
+                    self._session_started_monotonic = observed - offset
             self._track_session_time(seconds, confirm_session=True)
             if (
                 self._pending_session is None or seconds >= self._pending_session.duration
@@ -2355,6 +2384,17 @@ class OralBLiveCoordinator:
 
         if not reconciles_passive_session:
             self._count_session_for_today(start)
+        else:
+            # The retained clock can move a counted start across local midnight.
+            # Only adjust this matching observation, never replayed identities.
+            original = matched_passive_start or previous_start
+            if original is not None and dt_util.as_local(original).date() != dt_util.as_local(start).date():
+                today = self._normalize_sessions_today()
+                if dt_util.as_local(original).date() == today:
+                    self.data["sessions_today"] = max(0, self.data["sessions_today"] - 1)
+                    self._sessions_today_changed = True
+                else:
+                    self._count_session_for_today(start)
 
         updates_latest_session = (
             previous_start is None
@@ -2734,6 +2774,7 @@ class OralBLiveCoordinator:
                 return
             if (
                 self.data["live"] and self._session_confirmed
+                and self._bridge_resumed_at is not None
                 and self.charger_continuation_pending
                 and self._pending_session is not None
                 and self._pending_session.face_generation == generation
@@ -2742,7 +2783,14 @@ class OralBLiveCoordinator:
                 # three reads, including losses, without adding another sleep.
                 self._continuation_overdue = True
                 return
+            pending = self._pending_session
+            resumed = (
+                self._session_active and self._session_confirmed
+                and self._bridge_resumed_at is None
+            )
             if self._finalize_pending_session(generation):
+                if resumed:
+                    self._resume_at_deadline = pending
                 self._push()
         except asyncio.CancelledError:
             pass
@@ -2929,6 +2977,7 @@ class OralBLiveCoordinator:
         initial_seconds: int | None = None,
     ) -> None:
         """Start a physical fragment, pending timer-based boundary evidence."""
+        self._resume_at_deadline = None
         resuming_pending = self._pending_session is not None
         if resuming_pending:
             # Keep the predecessor's provisional face capture open until the
@@ -2938,8 +2987,8 @@ class OralBLiveCoordinator:
             self._invalidate_session_display_face_capture(advance_generation=True)
         self._session_active = True
         self._session_confirmed = confirmed
-        self._last_passive_session_at = None
-        self._passive_reset_baseline = None
+        self._last_motor_sample_at = None
+        self._gap_reset_baseline = None
         self._session_timer_baseline = None
         self._session_start = dt_util.utcnow()
         self._session_started_monotonic = time.monotonic()
@@ -3099,8 +3148,8 @@ class OralBLiveCoordinator:
         )
         self._accumulate_session_pressure_time(observed_stop)
         self._session_active = False
-        self._last_passive_session_at = None
-        self._passive_reset_baseline = None
+        self._last_motor_sample_at = None
+        self._gap_reset_baseline = None
         self._cancel_charger_ticker()
         if last_passive_sample is not None:
             self._clear_pressure()
@@ -3195,6 +3244,25 @@ class OralBLiveCoordinator:
             ):
                 self._pending_session.duration = seconds
             return
+        if confirm_session and (recent := self._resume_at_deadline) is not None:
+            # The first advancing pair can straddle the original grace. The
+            # predecessor is already published, so reuse its count exactly once.
+            baseline = self._resume_timer_baseline
+            if (
+                time.monotonic() - self._recent_finalized_at > SESSION_LATE_CONTINUATION_WINDOW_SECONDS
+                or seconds < recent.duration
+                or (baseline is not None and (baseline < recent.duration or seconds < baseline))
+                or (self._resume_saw_selection_menu and recent.duration <= SESSION_TIMER_RESET_MAX_SECONDS)
+            ):
+                self._resume_at_deadline = None
+            elif baseline is None:
+                self._resume_timer_baseline = seconds
+            elif seconds > baseline:
+                self._resume_at_deadline = None
+                self._resume_finalized_session(recent, seconds)
+                self._session_base_display_face = None
+                self._session_base_display_face_source = None
+                return
         if self._pending_session is not None:
             # Charger-mode display ticks are locally extrapolated and reset to
             # zero on every physical restart. Only an advertisement or FF08

@@ -784,3 +784,43 @@ def test_malformed_summary_field_does_not_hide_valid_history(tmp_path, current, 
         assert "battery_current_read_at" not in state.attributes
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("with_menu", [True, False])
+def test_reload_during_pause_snapshots_stopped_session(tmp_path, with_menu):
+    """Use real RestoreEntity removal and registration in the same HA instance."""
+    from custom_components.oralb_live import async_unload_entry
+
+    async def exercise():
+        hass = await _home(tmp_path)
+        c = _brush(hass)
+        entry = SimpleNamespace(entry_id="brush")
+        hass.data[const.DOMAIN] = {entry.entry_id: c}
+        keys = ("last_session", "last_session_duration", "sessions_today")
+        entities = [await _add(c, key) for key in keys]
+        c._apply_state(3)
+        started = c._session_start
+        c._track_session_time(60, confirm_session=True)
+        c._apply_state(2)
+        if with_menu:
+            c._apply_state(8)
+        assert c._pending_session is not None
+
+        async def remove(*args):
+            for item in entities:
+                await item.async_remove()
+            return True
+
+        with (
+            patch.object(coordinator, "async_dispatcher_send", async_dispatcher_send),
+            patch.object(ConfigEntries, "async_unload_platforms", side_effect=remove),
+        ):
+            assert await async_unload_entry(hass, entry)
+        replacement = _brush(hass)
+        for key in keys:
+            await _add(replacement, key)
+        assert replacement.data["last_session_start"] == started
+        assert replacement.data["last_session_duration"] == 60
+        assert replacement.data["sessions_today"] == 1
+
+    asyncio.run(exercise())

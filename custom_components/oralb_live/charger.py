@@ -198,6 +198,7 @@ class IOSenseBridge:
         self._last_snapshot_monotonic = 0.0
         self._last_session_sync_monotonic = 0.0
         self._last_connection_bits: int | None = None
+        self._pickup_pending = False
         self._stopping = False
 
     @property
@@ -299,6 +300,10 @@ class IOSenseBridge:
             if isinstance(sample, (int, float)):
                 self.parent._observe_pickup(sample)
         state_changed = previous_bits is None or bool((previous_bits ^ bits) & 0x18)
+        if state_changed:
+            # One edge can be the only advertisement HA forwards. Remember it
+            # while an idle snapshot or the previous connection is finishing.
+            self._pickup_pending = brush_active and not self._session_running
         if self._active_retries_remaining:
             if brush_active or not state_changed:
                 return
@@ -376,6 +381,7 @@ class IOSenseBridge:
             self._unsub_unavailable = None
         self._detach_client()
         self._last_connection_bits = None
+        self._pickup_pending = False
         self._last_snapshot_monotonic = 0.0
         self._last_session_sync_monotonic = 0.0
         self._snapshot_complete = False
@@ -505,6 +511,8 @@ class IOSenseBridge:
             return
         if self.address is None:
             self._try_discovery()
+        elif self._pickup_pending and self.available and not self._session_running:
+            self._schedule_connect(self.address)
         else:
             self._schedule_active_reconnect()
 
@@ -517,8 +525,12 @@ class IOSenseBridge:
                 return
             if self._client and self._client.is_connected:
                 if self.address == address:
-                    self._ensure_live_task()
+                    if self._pickup_pending and not self._session_running:
+                        await self._async_recheck_pickup(self._client)
+                    else:
+                        self._ensure_live_task()
                 return
+            self._pickup_pending = False
             if self._client is not None:
                 self._detach_client()
             await self._client_cleanup.wait()
@@ -581,6 +593,7 @@ class IOSenseBridge:
                 self.data["bridge_connected"] = True
                 self.data["state"] = "connected"
                 if self.data.get("brush_connected") or recovering:
+                    self._pickup_pending = False
                     status_received = await self._async_refresh_session_state()
                     if not self._owns_client(client):
                         return
@@ -699,6 +712,24 @@ class IOSenseBridge:
             if successful:
                 self._last_snapshot_monotonic = time.monotonic()
 
+    async def _async_recheck_pickup(self, client: BleakClientWithServiceCache) -> None:
+        """Reuse the verified link without interrupting an in-flight BLE write."""
+        async with self._request_lock:
+            if not self._owns_client(client) or not self._pickup_pending:
+                return
+            self._pickup_pending = False
+            if self._session_running:
+                return
+            self._cancel_disconnect()
+            self._connection_brush_status = None
+            self._connection_session_status = None
+        try:
+            if not await self._async_refresh_session_state() and self._owns_client(client):
+                self._active_retries_remaining = CHARGER_ACTIVE_RECONNECT_ATTEMPTS
+        finally:
+            if self._owns_client(client) and not self._session_running:
+                await self._async_disconnect()
+
     async def _async_refresh_session_state(self) -> bool:
         """Read the two short charger values that gate live forwarding."""
         client = self._client
@@ -722,7 +753,8 @@ class IOSenseBridge:
         successful = 0
         for short_uuid in CHARGER_POST_SESSION_READS:
             if (
-                not self._owns_client(client)
+                self._pickup_pending
+                or not self._owns_client(client)
                 or self._session_running
                 or generation != self._stream_generation
             ):
@@ -904,6 +936,7 @@ class IOSenseBridge:
         confirmed = charger_session_confirmed(
             self._connection_session_status, self._connection_brush_status
         )
+        self._pickup_pending = False
         self._cancel_disconnect()
         if not self._session_running:
             self._stream_generation += 1
@@ -1107,7 +1140,8 @@ class IOSenseBridge:
                 await self._async_post_session_sync(force=True)
             await asyncio.sleep(CHARGER_IDLE_DISCONNECT_SECONDS)
             if (
-                self._owns_client(client)
+                not self._pickup_pending
+                and self._owns_client(client)
                 and not self._session_running
                 and generation == self._stream_generation
             ):
