@@ -1,25 +1,26 @@
 # Running the test suite
 
-Use a dedicated Python 3.12 environment. The pinned dependencies exercise the
-integration against Home Assistant 2024.4.4, the minimum supported release.
+CI runs the complete suite once on the latest stable Home Assistant Core.
+It reads the [stable channel](https://version.home-assistant.io/stable.json)
+on every run and installs that exact Core version. If the Python version
+cannot run it, the job fails so we can update the runner. The documented
+installation minimum remains unchanged. Older versions get no routine test run.
+
+For a local run, use a fresh Python 3.14 environment and the same stable
+Core release as CI. To reproduce a previous run, use the version printed
+in its installation step.
 
 ```bash
-python3.12 -m venv .venv-test
-.venv-test/bin/python -m pip install --requirement requirements-test.txt
+python3.14 -m venv .venv-test
+version=$(curl -fsSL https://version.home-assistant.io/stable.json | .venv-test/bin/python -c 'import json, sys; print(json.load(sys.stdin)["homeassistant"]["default"])')
+.venv-test/bin/python -m pip install --upgrade -r requirements-test.txt "homeassistant==$version"
+.venv-test/bin/python -m pip check
 .venv-test/bin/python -m pytest
 ```
 
-The coordinator test module intentionally fails to import when its Home
-Assistant dependencies are missing. A full test run must never report success
-by silently skipping the coordinator and session tests.
-
-CI runs the complete suite once against the minimum supported Home Assistant
-and Python versions. This keeps the compatibility guarantee without duplicating
-the same test run against a second dependency environment on every change.
-
-For v0.7.44, the complete suite passes on Home Assistant 2024.4.4
-with Python 3.12 and Home Assistant 2026.8.3 with Python 3.14. Tests
-cover the transport with simulated Bluetooth devices and proxy slots.
+The tests use simulated Bluetooth devices and proxy slots. Missing Home
+Assistant dependencies fail test collection so coordinator and session
+tests cannot silently disappear from the results.
 
 ## Issue 63: sensor restoration
 
@@ -191,10 +192,8 @@ eager Home Assistant task creation, and charger session ownership cleanup.
 The fake client keeps connectivity separate from resource ownership and only
 releases resources when `disconnect()` is awaited. This verifies explicit
 cleanup calls, not actual BlueZ notification duplication on physical hardware.
-The minimum environment pins bleak 0.21.1, whose BlueZ `_cleanup_all()` already
-closes the bus on remote loss. Bleak 3.0.2 instead leaves bus closure to
-`disconnect()`, matching the fake's lifecycle. The manifest has no bleak pin,
-so Home Assistant's installed version matters.
+The fake models the explicit bus cleanup required by Bleak 3.0.2.
+The integration uses the Bleak version supplied by Home Assistant.
 
 The linked [Sonicare fix](https://github.com/mtheli/philips_sonicare_ble/commit/76e32f1)
 uses the same three cleanup paths and removes an outer five-second timeout
@@ -208,9 +207,8 @@ connections retain their existing separate deadline policy.
 
 `test_ff0a_capability.py` started with 26 cases, including three failing
 reproductions. All 47 cases now pass without skips or expected-failure markers.
-The same focused suite passes in the local Home Assistant 2026.8.3 / bleak
-3.0.2 / Python 3.14 environment. The shared Bluetooth advertisement fixture
-accepts both the minimum and newer BLEDevice/service-info constructor forms.
+The shared Bluetooth advertisement fixture accepts multiple BLEDevice
+and service-info constructor forms.
 
 ```bash
 .venv-test/bin/python -m pytest tests/test_ff0a_capability.py -q
