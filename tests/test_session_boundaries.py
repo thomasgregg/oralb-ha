@@ -270,3 +270,72 @@ def test_corrected_local_day_moves_only_the_matching_count(zone, shift):
                     await _recover(c, observed + timedelta(seconds=shift), h.clock.utcnow(), 60)
                     assert c.data["sessions_today"] == 1 + int(shift > 0)
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("samples, count, duration", [
+    ((61, 1, 3), 2, 3),
+    ((61, 66, 69), 1, 69),
+    ((61, 61, 65), 1, 65),
+])
+def test_first_resumed_timer_can_be_stale_at_grace_expiry(direct, samples, count, duration):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c.charger.address = OWN
+            if direct:
+                c.mode = const.CONNECTION_MODE_LIVE
+                c.data["live"] = True
+            _send(h, direct, 3, 0)
+            await h._advance(60)
+            _send(h, direct, 2, 60)
+            await h._advance(18)
+            _send(h, direct, 3, samples[0])
+            await h._advance(5)
+            assert c.data["last_session_duration"] == 60
+            _send(h, direct, 3, samples[1])
+            await h._advance(2)
+            _send(h, direct, 2, samples[2])
+            await h._advance(21)
+            assert c.data["last_session_duration"] == duration
+            assert c.data["sessions_today"] == count
+            if not direct:
+                assert c._session_generation == count
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("delay", [18, 21])
+def test_pause_deadline_cannot_reopen_a_later_unrelated_run(delay):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c.charger.address = OWN
+            _send(h, False, 3, 0)
+            await h._advance(60)
+            _send(h, False, 2, 60)
+            await h._advance(delay)
+            _send(h, False, 3, 61)
+            await h._advance(5)
+            _send(h, False, 3, 66)
+            await h._advance(3)
+            _send(h, False, 2, 69)
+            await h._advance(21)
+            assert c.data["sessions_today"] == (1 if delay == 18 else 2)
+            assert c.data["last_session_duration"] == 69
+    asyncio.run(exercise())
+
+
+def test_rollback_corrects_late_join_start_without_inheriting_stale_time():
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            start = h.clock.utcnow()
+            c._charger_session_started(confirmed=True)
+            for seconds in (122, 2, 4):
+                await c._async_apply_charger_passthrough("FF08", bytes(divmod(seconds, 60)))
+                await h._advance(2)
+            c._charger_session_ended()
+            await h._advance(21)
+            assert c.data["last_session_start"] == start
+            assert c.data["last_session_duration"] == 4
+    asyncio.run(exercise())

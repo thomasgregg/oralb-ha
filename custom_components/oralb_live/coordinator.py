@@ -2785,14 +2785,7 @@ class OralBLiveCoordinator:
                 # three reads, including losses, without adding another sleep.
                 self._continuation_overdue = True
                 return
-            pending = self._pending_session
-            resumed = (
-                self._session_active and self._session_confirmed
-                and self._bridge_resumed_at is None
-            )
-            if self._finalize_pending_session(generation):
-                if resumed:
-                    self._resume_at_deadline = pending
+            if self._finalize_pending_session(generation, allow_late_resume=True):
                 self._push()
         except asyncio.CancelledError:
             pass
@@ -2800,7 +2793,9 @@ class OralBLiveCoordinator:
             if self._session_finalize_task is asyncio.current_task():
                 self._session_finalize_task = None
 
-    def _finalize_pending_session(self, generation: int | None = None) -> bool:
+    def _finalize_pending_session(
+        self, generation: int | None = None, *, allow_late_resume: bool = False
+    ) -> bool:
         """Publish one pending logical session and increment its count once."""
         pending = self._pending_session
         if pending is None or (
@@ -2895,14 +2890,18 @@ class OralBLiveCoordinator:
             # already resolved logical session.
             self._request_battery_refresh()
 
-        # A resume with confirmed motor activity becomes a distinct session
-        # when its predecessor times out. A menu wake still needs evidence.
+        # Publish on time. If the motor already resumed on a non-bridge
+        # transport, let the same native evidence decide the boundary even
+        # when the second sample arrives after publication.
         if (
             self._session_active
             and self._session_confirmed
             and not self._session_generation_marked
         ):
-            self._mark_session_generation()
+            if allow_late_resume and self._bridge_resumed_at is None:
+                self._resume_at_deadline = pending
+            else:
+                self._mark_session_generation()
             if self.data["live"] and self._bridge_resumed_at is not None:
                 # The read budget expired without proof of a continuation.
                 # Stop extrapolating from the predecessor even if FF08 is lost.
@@ -2933,11 +2932,13 @@ class OralBLiveCoordinator:
 
     def _merge_pending_session(self, resumed_seconds: int) -> None:
         """Merge a timer-continuing resumed fragment into its predecessor."""
-        pending = self._pending_session
+        pending = self._pending_session or self._resume_at_deadline
         if pending is None:
             return
         self._cancel_session_finalize()
         self._pending_session = None
+        self._resume_at_deadline = None
+        self._session_already_counted = pending.counted
         self._invalidate_session_display_face_capture()
         self._session_start = pending.start
         self._session_max_time = max(pending.duration, resumed_seconds)
@@ -3145,6 +3146,11 @@ class OralBLiveCoordinator:
         if self._pending_session is not None:
             self._finalize_pending_session()
             self._invalidate_session_display_face_capture()
+        if self._resume_at_deadline is not None:
+            # No advancing pair before the new stop. The published predecessor
+            # stands and the current motor run needs its own sync generation.
+            self._resume_at_deadline = None
+            self._mark_session_generation()
         observed_stop = (
             time.monotonic() if last_passive_sample is None else last_passive_sample
         )
@@ -3246,26 +3252,15 @@ class OralBLiveCoordinator:
             ):
                 self._pending_session.duration = seconds
             return
-        if confirm_session and (recent := self._resume_at_deadline) is not None:
-            # The first advancing pair can straddle the original grace. The
-            # predecessor is already published, so reuse its count exactly once.
-            baseline = self._resume_timer_baseline
-            if (
-                time.monotonic() - self._recent_finalized_at > SESSION_LATE_CONTINUATION_WINDOW_SECONDS
-                or seconds < recent.duration
-                or (baseline is not None and (baseline < recent.duration or seconds < baseline))
-                or (self._resume_saw_selection_menu and recent.duration <= SESSION_TIMER_RESET_MAX_SECONDS)
-            ):
-                self._resume_at_deadline = None
-            elif baseline is None:
-                self._resume_timer_baseline = seconds
-            elif seconds > baseline:
-                self._resume_at_deadline = None
-                self._resume_finalized_session(recent, seconds)
-                self._session_base_display_face = None
-                self._session_base_display_face_source = None
-                return
-        if self._pending_session is not None:
+        if (
+            self._resume_at_deadline is not None
+            and time.monotonic() - self._recent_finalized_at
+            > SESSION_LATE_CONTINUATION_WINDOW_SECONDS
+        ):
+            self._resume_at_deadline = None
+            self._mark_session_generation()
+        predecessor = self._pending_session or self._resume_at_deadline
+        if predecessor is not None:
             # Charger-mode display ticks are locally extrapolated and reset to
             # zero on every physical restart. Only an advertisement or FF08
             # sample may decide whether the toothbrush timer itself reset.
@@ -3279,7 +3274,7 @@ class OralBLiveCoordinator:
             if seconds == baseline:
                 return
 
-            pending_duration = self._pending_session.duration
+            pending_duration = predecessor.duration
             timer_dropped = baseline < pending_duration
             timer_near_zero = baseline <= SESSION_TIMER_RESET_MAX_SECONDS
             starts_new_session = (
@@ -3298,7 +3293,11 @@ class OralBLiveCoordinator:
                 self._session_max_time = seconds
                 self._session_timer_baseline = baseline
                 self._confirm_session()
-                self._finalize_pending_session()
+                if self._resume_at_deadline is not None:
+                    self._resume_at_deadline = None
+                    self._mark_session_generation()
+                else:
+                    self._finalize_pending_session()
                 # Once a new timer is proven, no delayed predecessor face can
                 # attach to the session that is now actively brushing.
                 self._invalidate_session_display_face_capture()
