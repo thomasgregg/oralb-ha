@@ -41,38 +41,18 @@ the Oral-B cloud.
 
 ## How it works
 
-Oral-B Live can collect brushing data in two ways. You choose the behaviour
-under the integration's **Configure** menu:
+Both connection options listen for Bluetooth advertisements from the
+handle. The brush accepts only one active Bluetooth client at a time.
+Choose who uses that connection under **Configure**.
 
-- **Charger/app compatible** is recommended for an iO Sense setup. The charger
-  keeps its normal connection to the toothbrush, while Home Assistant reads
-  live brush data locally through the charger. Home Assistant does not take
-  the brush connection slot away from the charger or phone app.
-- **Home Assistant direct** connects Home Assistant straight to the toothbrush
-  for its fastest notification stream. While this connection is active, the
-  charger display and phone app cannot connect to the brush.
+| Connection option | During brushing | After brushing |
+| --- | --- | --- |
+| **Charger/app compatible** with a matched iO Sense | Home Assistant reads through the charger, leaving the brush connection to iO Sense. | The charger can forward battery readings and the brush's saved session when available. |
+| **Charger/app compatible** without a match | Home Assistant uses handle advertisements. | A connectable adapter or proxy can make brief reads from a quiet brush for battery and history. |
+| **Home Assistant direct** | Home Assistant connects to the handle for the fastest updates. The charger and phone app cannot connect to the handle at the same time. | Home Assistant builds the session summary locally. This mode does not fetch the brush's saved session record. |
 
-This choice is necessary because the toothbrush accepts only one BLE client at
-a time and stops advertising while that connection is occupied.
-
-```text
-Charger/app compatible
-
-Home Assistant <--local BLE--> iO Sense <--private BLE--> Toothbrush
-                                 keeps brush slot
-
-Home Assistant direct
-
-Home Assistant <--direct BLE notifications--> Toothbrush
-     owns brush slot
-```
-
-In charger/app-compatible mode, the integration discovers the paired iO Sense,
-matches its stored toothbrush identity to the existing config entry and ignores
-unrelated chargers. Home Assistant reads through that charger without taking
-over the toothbrush connection, so the charger display continues to handle the
-session. The same local path also retrieves the brush's retained session result
-when it becomes available.
+See the [runtime architecture](docs/protocol.md#runtime-architecture) for
+how the integration selects data sources, confirms brushing and restores history.
 
 ## Connection options
 
@@ -81,9 +61,9 @@ Configure*.
 
 ### Charger/app compatible (recommended)
 
-Home Assistant leaves the toothbrush connection available to the iO Sense and
-phone app. When a paired iO Sense is present, it is used automatically as a
-local live-data bridge.
+Home Assistant checks each nearby iO Sense against the brush address in
+the config entry. A match lets Home Assistant read through the charger
+without taking over the brush's connection. Other chargers are ignored.
 
 The live bridge aims for one pressure sample per second. It asks for one
 other value per cycle, starting with the timer, mode and pacer sector.
@@ -91,8 +71,8 @@ The display advances locally between brush readings. A slow Bluetooth
 proxy can stretch each cycle, and very short changes can fall between
 samples. A suspicious timer reading never blocks a fresh sector update.
 
-If the first sector reading says
-`no_sector` on a normal start, the bridge uses an early slot to try again.
+If the first sector reading says `no_sector` on a normal start, the bridge
+uses an early slot to try again.
 This helps capture the first interval on slow proxies. Repeating the same
 implausibly high timer value no longer confirms a jump in brushing time.
 
@@ -114,8 +94,8 @@ This is the highest-rate source, but Home Assistant owns the brush's single
 connection slot. The iO Sense display and phone app cannot use the brush at the
 same time.
 
-A connection acquired while the brush is docked remains active when brushing
-starts, so Home Assistant receives the entire session directly. Oral-B Live
+A connection acquired while the brush is docked can remain active when
+brushing starts, letting Home Assistant receive the session from the start. Oral-B Live
 reconnects automatically if the brush releases an idle connection. It finishes
 cleaning up the old Bluetooth client before reconnecting. The
 complete direct BLE characteristic and advertisement findings are preserved
@@ -191,11 +171,14 @@ entities and Bluetooth work.
 
 ## Data sources and fallbacks
 
-The state entity exposes the active `data_source` so the path is always visible:
+On **Toothbrush state**, `connection_mode` is the configured option and
+`data_source` identifies the source of the displayed data. Check
+`live_connection` for a live link and each sensor's `assumed_state` for
+a retained value. A source label alone cannot establish freshness.
 
 | Data source | Meaning |
 | --- | --- |
-| `charger_bridge` | Live reads forwarded locally through a matched iO Sense |
+| `charger_bridge` | Charger status or handle readings forwarded through a matched iO Sense |
 | `direct_brush` | Live updates from a direct toothbrush connection |
 | `advertisement` | Passive manufacturer data from the toothbrush |
 
@@ -257,9 +240,10 @@ alone cannot confirm that a brush reading is current.
 
 The bridge rechecks Mode during brushing. An earlier mode can remain
 visible as assumed while the current reading is missing. Last session can
-omit the mode until the handle supplies its saved record. After a reconnect,
-the live timer keeps advancing from its previous value until the brush
-confirms the current timer. A genuine restart can correct it downward.
+omit the mode until the handle supplies its saved record. On a reconnect
+during the pause window, the display can keep advancing from its previous
+value until the brush confirms the timer. A genuine restart can correct it
+downward.
 [Issue #70](https://github.com/thomasgregg/oralb-ha/issues/70)
 
 ### Restored readings and session history
@@ -308,13 +292,12 @@ followed by forward progress after a gap can identify a new session even if the
 brush never reported a quiet state. For sessions observed in `selection_menu`,
 sector samples count once timer movement confirms brushing.
 
-On supported protocols, the brush retains one authoritative summary containing
-exact duration, mode,
-pressure totals, event counts and ending battery. Through the charger it
-becomes readable on the next charger-managed brush connection and refines the
-already-recorded session without counting it twice.
-The Last session entity records `source: retained_session` after this
-reconciliation.
+On supported protocols the brush keeps one saved session. In
+charger/app-compatible mode, the integration can retrieve it through the iO Sense or
+during a brief read when no charger is matched. A matching record refines
+the local summary without counting it twice. **Last session** then shows
+`source: retained_session`. The brush can overwrite an unread record when
+another session finishes.
 
 ## Entities
 
@@ -426,11 +409,10 @@ The **Last session** attributes can include:
 - average and maximum pressure in millinewtons;
 - battery percentage at the end of the session.
 
-Live sessions immediately save the observed mode and a locally sampled
-pressure summary. When a registered protocol decoder can interpret the brush's
-retained `FF29` result,
-Oral-B Live replaces those estimates with the brush's exact pressure totals,
-event counts and ending battery without creating a second session. The
+During brushing, Oral-B Live tracks mode and pressure locally. **Last session**
+normally updates after the 20-second pause window. In charger/app-compatible
+mode, a matching saved record (`FF29`) can refine the mode, duration, pressure
+totals, event counts and ending battery without creating a second session. The
 captured display face remains attached to that session because `FF29` does not
 contain it. Direct connections also make a few short FF0A reads immediately
 after the session because optional notifications can be missed; the connection
@@ -438,9 +420,9 @@ is retained throughout. In [v0.7.44b1](releases/v0.7.44b1.md), a quiet-state
 advertisement can replace a provisional face seen just before the stop for the
 same session. Raw `standard` is the lowest valid result face. If
 the handle supplies only `off` or no usable face, `display_face` remains `null`
-rather than inheriting an older session's face. Without a matched charger, a
-quiet post-session connection reads battery first and attempts the transient
-face early, before waiting for the retained record. Capture remains best effort
+so the previous result stays with its original session. In charger/app-compatible
+mode without a matched charger, a brief connection reads battery first and
+tries to capture the face before the retained record is ready. Capture remains best effort
 when the connection opportunity is missed or the handle supplies no result.
 Once an FF0A-not-found error is corroborated by a usable service table,
 unnecessary retries stop for that client/table. Reconnects and service changes
@@ -739,10 +721,8 @@ kept there rather than duplicated in this user guide.
   request time.
 - The charger can forward brush data only while it is connected to the brush.
   Static diagnostics and retained results are collected opportunistically.
-- On protocols with a registered decoder, the exact retained summary becomes
-  available through the
-  charger on its next brush connection. The immediate session record is built
-  locally from the live stream and reconciled later.
+- The charger may stop forwarding reads before the brush saves the session.
+  The local summary can therefore remain visible until a later connection.
 - The brush retains only its latest summary. The charger's richer durable
   upload queue is not exposed by any discovered local command.
 - Connecting to the charger uses its BLE peripheral connection. If the phone
@@ -845,12 +825,11 @@ to leave the brush connection with the charger/app.
 
 ### Session details update later
 
-The immediate session is reconstructed locally, allowing the pause grace period
-to finish. On protocols with a registered retained-session decoder, exact
-pressure totals and ending battery can refine that record on the next managed
-connection without creating a duplicate. Protocol 6 keeps the locally observed
-summary instead. Recovery may wait for a usable brush clock; fresh battery reads
-do not need to wait for that recovery.
+Allow the pause window to finish before checking **Last session**. Direct
+mode and protocol 6 use the local summary. In charger/app-compatible mode
+on supported protocols, the brush's saved record can refine that summary
+later. Recovery may wait for a usable brush clock. Fresh battery readings
+can still update while recovery is pending.
 
 For a protocol-6 report on v0.7.44 or later, collect an `FF29`/`FF22` baseline before
 brushing and another pair after one known session. Use a quiet connection window

@@ -35,6 +35,83 @@ The brush returned `36 08 52` from `FF02`: model ID `0x36`, protocol version
 `0x08` and firmware revision `0x52`. The physical product identified it as a
 Series 10; that marketing model is not encoded by this generic model ID.
 
+## Runtime architecture
+
+Each brush has one Home Assistant config entry. It owns one
+[`OralBLiveCoordinator`](../custom_components/oralb_live/coordinator.py),
+which tracks the brush state, current session and history. Both connection
+options listen for handle advertisements. The option determines which
+active connection Home Assistant may use.
+
+```mermaid
+flowchart TD
+    Entry["Brush config entry"] --> Passive["Handle advertisements"]
+    Entry --> Option{"Connection option"}
+    Option -->|Direct| Direct["Brush notifications and reads"]
+    Option -->|Charger/app compatible| Match{"Verified iO Sense?"}
+    Match -->|Yes| Bridge["Serial reads through iO Sense"]
+    Match -->|No| Quiet["Brief reads when the brush is quiet"]
+    Direct --> State["Brush coordinator"]
+    Passive --> State
+    Bridge --> State
+    Quiet --> State
+    Bridge --> Diagnostics["Charger sensors"]
+    State --> Live["Live brush sensors"]
+    State --> History["Last session and Sessions today"]
+```
+
+### Which source controls the brush?
+
+| Path | When it can supply data | What it can update |
+| --- | --- | --- |
+| Handle advertisement | Both modes, including during provisional charger checks | Fresh frames can start or end sessions. Cached setup frames seed values only. While a live connection owns the brush state, advertisements still update identity and signal strength. |
+| Home Assistant direct | A connection to the handle occupies its single slot | Notifications, initial reads and result-face capture feed local session tracking. This mode does not schedule retained-record recovery. |
+| Verified iO Sense | Charger/app-compatible mode after matching the stored brush address | Native status and forwarded brush reads drive live updates and can supply the saved record. A reachable charger alone cannot confirm a fresh handle reading. |
+| Brief brush connection | Charger/app-compatible mode without a verified charger | A short connection can refresh battery, capture a result face and recover history. It does not subscribe to a live stream. |
+
+For a brief connection, the latest overall and connectable advertisements
+must both show idle, charging or a summary and be at most 15 seconds old.
+The scheduler spaces connection attempts at least 60 seconds apart. After
+a normal stop it can read battery before the 30-second wait for the saved
+record ends. Discovering a paired charger blocks further brief connections
+and prevents an outstanding read from taking over the charger's data.
+
+### From pickup to history
+
+1. **Confirm brushing.** A menu or `pre_run` alone does not count. The
+   bridge checks brush state and timer progress. Fresh handle advertisements
+   can still update the state during these checks. A confirmed stream starts its own polling sequence.
+2. **Update the display.** The bridge reads pressure and one other value
+   per live cycle. Timer and sector validators operate independently.
+   The display can tick between readings. Those ticks cannot prove a
+   continuation or increase the recorded duration. The coordinator pushes
+   updates to brush sensors through Home Assistant dispatcher signals.
+   The bridge publishes charger diagnostics separately.
+3. **Resolve a stop.** A normal stop opens the 20-second pause window.
+   Live state can change immediately while history waits for evidence of
+   continuation or a reset. [Session reconciliation](#session-reconciliation)
+   describes deadline crossings and missed stops.
+4. **Reconcile the record.** In charger/app-compatible mode, a supported
+   `FF29` summary and the `FF22` brush clock can refine an observed session
+   or recover a missed one. Before applying a deferred record, the coordinator
+   checks that the pairing and session still match the original request.
+
+### What survives a reload?
+
+Before removing the sensors, the integration publishes a pending stop if
+no confirmed session is active. Home Assistant restores selected readings,
+the latest summary and the daily count. The integration separately stores
+up to 64 retained-record identities per brush to recognize replays. Each
+identity combines the brush timestamp, session ID and user ID.
+
+The coordinator keeps up to ten unmatched local observations in memory.
+After reload, only the restored latest local session is available for that
+match. A live connection, an in-progress validation and a running display
+timer do not resume from restored sensor values.
+
+See [implementation mapping](#implementation-mapping) for the source files
+and [live bridge timing](#live-bridge-timing) for the request order.
+
 ## Direct toothbrush BLE
 
 Home Assistant direct mode connects to the toothbrush itself. It is the
@@ -548,8 +625,8 @@ Each notification subscription has a five-second deadline. If a charger
 subscription times out, the bridge cleans up its client and retries that
 candidate through the normal queue. Direct mode reconnects after a mandatory
 subscription timeout and continues setup when an optional subscription fails.
-Direct characteristic reads share a three-second deadline, including startup,
-quiet maintenance and display-face capture.
+Each direct characteristic read has its own three-second deadline during
+startup, quiet maintenance and display-face capture.
 
 A direct startup read yields to a newer valid notification. Startup display
 face, pressure and timer reads also belong to the brushing session in which
@@ -598,9 +675,9 @@ post-session reads to continue. Time waiting to acquire the lock is outside
 that transaction budget. Cancellation cannot retract commands already sent.
 An identical late response that arrives after the next command's delimiter
 remains indistinguishable because the protocol has no transaction IDs.
-Standard failure/latency diagnostics remain available;
-the temporary detailed timing and raw-payload traces from v0.7.40 betas were
-removed in the stable release.
+Debug logging includes native brush status and selected `FF07`, `FF08`,
+`FF09` and `FF26` replies with stream and cycle numbers. Redact Bluetooth
+addresses and personal information before sharing logs.
 
 Passthrough succeeds only while the charger is connected to the brush. It does
 not force the charger to establish that private connection.
@@ -873,8 +950,9 @@ When a confirmed stream ends in idle, a charging report from the paired
 charger can resolve that idle state too. A report sampled before the stop
 cannot clear it. A newer handle state supersedes that idle observation.
 
-A new active edge during the three-second release window triggers a status
-check on the verified client. The bridge finishes an in-flight request,
+The three-second idle delay starts after post-session reads finish. A
+pickup during those reads or the idle delay triggers a status check on the
+verified client. The bridge finishes an in-flight request,
 skips remaining optional stop reads and cancels release before checking
 fresh status. Prior motor status cannot confirm this pickup. A quiet
 reply releases the client. A pickup during connection cleanup can trigger
@@ -907,10 +985,10 @@ corroboration. Neither check changes the polling schedule.
 When the start is unknown, the first timer can legitimately be high. A
 bad first reading may briefly appear until subsequent progress corrects it.
 
-A dock and pickup can both fall between two running status replies. During
-a confirmed stream the bridge remembers those paired charger edges after
-the last accepted timer. Two advancing lower readings after pickup must
-pass the rollback check. The new timer must be more than five seconds below
+A dock and pickup can both fall between two running status replies. The
+dock report may coincide with the last accepted timer sample. A final timer
+reply can also arrive while docked. Two advancing lower readings after
+pickup must pass the rollback check. The new timer must be more than five seconds below
 the old one and within elapsed time since pickup plus five seconds. The
 first session then closes at docking with its last accepted duration. The
 new timer dates the second start. A continuing timer clears the edge pair.
@@ -1049,11 +1127,11 @@ replace a confirmed result.
 
 ### Availability after a session
 
-When the charger reports inactive/not connected, immediate passthrough reads
-are rejected. `BRUSH_DATA` remains cached but does not reconnect the brush.
-The completed `FF29` becomes readable on a subsequent charger-managed brush
-connection. Oral-B Live retains its locally reconstructed session until that
-authoritative summary can be reconciled.
+`SESSION_STATUS=inactive` alone cannot establish that the handle has
+disconnected. Once the charger releases the private connection, passthrough
+reads fail. Cached `BRUSH_DATA` cannot reconnect the brush. If the charger
+cannot retrieve the completed `FF29` at the stop, Oral-B Live keeps its
+local summary and can retry on a subsequent charger-managed connection.
 
 ## Charger-native diagnostics
 
@@ -1122,14 +1200,20 @@ For that reason Oral-B Live:
 
 | Component | Responsibility |
 | --- | --- |
-| `charger_protocol.py` | pure advertisement, native packet and passthrough decoders/builders |
+| `config_flow.py` and `__init__.py` | brush discovery, connection option, entry setup, reload and publication of a pending stop before sensor removal |
+| `charger_protocol.py` | charger packet encoding and decoding, native status interpretation and motor confirmation |
+| `client_cleanup.py` | per-client disconnect tasks and cleanup before reconnect or unload |
+| `availability.py` | availability and assumed-state rules for retained readings |
 | `charger.py` | pairing, connection ownership, serial requests and charger diagnostics |
 | `polling.py` | startup, reconnect and steady live read order |
 | `validation.py` | independent timer and sector checks for each bridge stream |
 | `tests/test_bridge_timing.py` | proxy latency, read budgets, dropped replies, docking and pause boundaries |
 | `protocol.py` | pure toothbrush payload decoders including exact `FF29` and zero-based `FF09` pacer sectors |
 | `coordinator.py` | source selection, live state, timer/pacer extrapolation, sampled pressure tracking and retained-session reconciliation |
-| `sensor.py` | toothbrush entities plus a separate matched iO Sense device |
+| `sensor.py` | push updates, restored readings and separate brush and matched charger devices |
+| `tests/test_iosense_state.py` | provisional menus, docking, rapid restarts and unknown charger status |
+| `tests/test_session_boundaries.py` | pickup during release, pause deadlines, late joins and missed stops |
+| `tests/test_session_reconciliation.py` | retained-record matching, replay protection and reloads |
 | `tests/test_protocol.py` | captured-packet regression tests with no Home Assistant dependency |
 | `tools/iosense_probe.py` | standalone read-only advertisement, GATT and identity capture |
 | `tools/iosense_night_light.py` | guarded maintainer-only tester for two audited charger settings |
