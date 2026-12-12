@@ -259,9 +259,10 @@ def test_missing_mode_does_not_copy_previous_session_or_late_advertisement():
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("last_reply", [True, False])
 @pytest.mark.parametrize("gap", [1, 2, 3])
 @pytest.mark.parametrize("timer", ["reset", "continue", "single_low"])
-def test_dock_and_pickup_between_status_polls(gap, timer):
+def test_dock_and_pickup_between_status_polls(gap, timer, last_reply):
     async def exercise():
         async with radio() as r:
             c = r.h.c
@@ -270,6 +271,11 @@ def test_dock_and_pickup_between_status_polls(gap, timer):
 
             def clock():
                 n = int(r.elapsed)
+                if 59 <= n < 59 + gap:
+                    # Include the last timer reply at the exact dock instant.
+                    return bytes((0, 59)) if last_reply else b""
+                if not last_reply and n == 59 + gap:
+                    return b""
                 if n >= 59 + gap and (
                     timer == "reset" or (timer == "single_low" and not lows)
                 ):
@@ -281,11 +287,13 @@ def test_dock_and_pickup_between_status_polls(gap, timer):
             r.brush_values[OWN, "FF0B"] = b"\x01"
             c.async_start()
             r.advert(OWN, bits=0x48)
-            await r.advance(59)
+            await r.advance(59 if last_reply else 59.1)
             assert c.data["live"] and c.data["state"] == "running"
             r.advert(OWN, bits=0x50)
+            assert c._live_dock == r.h.clock.now
             await r.advance(gap)
             r.advert(OWN, bits=0x48)
+            assert c._live_pickup == r.h.clock.now
             assert not c.data["sessions_today"]
             await r.advance(24)
             assert c.data["live"] and len(r.clients[OWN]) == 1

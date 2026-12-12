@@ -711,7 +711,7 @@ class OralBLiveCoordinator:
             timer = self._bridge_timer.accepted
             if (
                 source == DATA_SOURCE_CHARGER and self.charger and self.charger.confirmed
-                and timer is not None and sample > timer[1]
+                and timer is not None and sample >= timer[1]
                 and (self._live_dock is None or sample > self._live_dock)
                 and (self._live_pickup is None or sample > self._live_pickup)
             ):
@@ -1335,7 +1335,9 @@ class OralBLiveCoordinator:
                     self._live_dock = self._live_pickup = None
                 if (
                     corrected and dock is not None and pickup is not None
-                    and previous[1] < dock < pickup
+                    # A final timer reply can coincide with docking or
+                    # arrive while docked, before the next pickup.
+                    and previous[1] <= pickup
                     and candidate is not None and candidate[1] >= pickup
                     and previous[0] - seconds > SESSION_TIMER_RESET_MAX_SECONDS
                     and seconds <= now - pickup + SESSION_TIMER_RESET_MAX_SECONDS
@@ -2364,7 +2366,7 @@ class OralBLiveCoordinator:
             and isinstance(current_duration, int)
             and duration > current_duration
         )
-        matched_passive_start = None
+        candidate = None
         if (
             start is not None
             and not refines_same_timestamp
@@ -2378,8 +2380,7 @@ class OralBLiveCoordinator:
                 key=lambda entry: abs((start - entry[0]).total_seconds()),
                 default=None,
             )
-            if candidate is not None:
-                matched_passive_start = candidate[0]
+        matched_passive_start = candidate[0] if candidate is not None else None
 
         legacy_duplicate = (
             not self._session_record_keys
@@ -2424,7 +2425,7 @@ class OralBLiveCoordinator:
         reconciles_passive_session = (
             refines_same_timestamp or matched_passive_start is not None
         )
-        if matched_passive_start is not None:
+        if candidate is not None:
             self._pending_passive_sessions.remove(candidate)
         elif (
             not refines_same_timestamp

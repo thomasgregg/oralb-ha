@@ -801,6 +801,8 @@ def test_disjoint_retained_session_never_consumes_the_observed_one(gap, missed_f
             else:
                 assert data["last_session_display_face"] is None
                 assert data["last_session_id"] == SECOND_ID
+            h.clock.now += const.PERIODIC_SYNC_INTERVAL_SECONDS
+            await h._advance(0)
             await _recover(h, _record(second, 60))
             assert data["sessions_today"] == 2
             assert data["last_session_id"] == SECOND_ID

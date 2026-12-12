@@ -251,6 +251,20 @@ Then change mode and run a six-sector routine past 120 seconds. Check Mode,
 Time, Pacer sector and Last session before and after the retained record arrives.
 A short pause and a separate session should preserve their respective counts.
 
+### Rapid restart and retained record checks
+
+Run `python -m pytest -q tests/test_iosense_state.py tests/test_session_reconciliation.py`.
+The simulated radio replays one- to three-second dock and pickup gaps with
+a reset timer, a continuing timer and a single low reply. It also checks
+unknown status bytes with and without usable brush data, stale charging
+reports and unrelated chargers. History cases cover touching sessions,
+starts 90, 120 and 121 seconds apart, either session missed, reload,
+repeated recovery and five seconds of clock drift in both directions.
+
+On hardware, compare a quick redock and restart with a pause that preserves
+the timer. Check whether both charger edges reached Home Assistant and
+compare Sessions today and Last session before and after the saved record.
+
 ### Live bridge timing regressions
 
 Run `python -m pytest -q tests/test_bridge_timing.py` for the focused suite.

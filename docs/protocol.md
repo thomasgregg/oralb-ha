@@ -536,9 +536,10 @@ fresh idle brush status. Charger status sensors keep their last sampled
 values through an intentional idle disconnect.
 
 During live polling, the bridge releases a connection after about 15 seconds
-without a native reply or a successful brush read. This allows a complete
-status-poll cycle of timeouts. Failed passthrough replies alone cannot keep
-the stream live. If a route is still available, the bridge uses the existing
+without a recognized brush or session status or a successful, nonempty
+brush read. A status of `0xFF` or an unrecognized status byte completes
+the request and preserves an active stream, but leaves the watchdog clock
+unchanged. This allows a complete status-poll cycle of timeouts. If a route is still available, the bridge uses the existing
 active retry budget. During active recovery, a connection must answer at
 least one status probe before the bridge proceeds to its optional diagnostics
 snapshot.
@@ -822,7 +823,7 @@ derived two-read timings are:
 ### Live bridge timing
 
 The measurements above describe hardware benchmarks. The following policy
-applies to [v0.7.50b4](../releases/v0.7.50b4.md). A confirmed stream targets
+applies to [v0.7.50b5](../releases/v0.7.50b5.md). A confirmed stream targets
 one cycle per second. Each cycle requests pressure (`FF0B`) and at most one
 auxiliary value. A slow pair of requests stretches the cycle. No requests
 overlap and the bridge never adds a third read to catch up. Motion (`FF0D`)
@@ -853,7 +854,7 @@ sector retry is omitted. See [polling.py](../custom_components/oralb_live/pollin
 
 A separate 1 Hz ticker advances the display between native readings.
 The existing 1.5-second request deadline covers writes and reply together.
-The live watchdog checks for 15 seconds without responses. The idle
+The live watchdog checks for 15 seconds without useful replies. The idle
 disconnect delay remains 3 seconds. These limits do not delay publication
 of a valid response.
 
@@ -868,6 +869,9 @@ A verified transition from charging to connected without charging clears
 a stale charging display. A subsequent `FF04=8` can restore the menu if
 Home Assistant deduplicated the handle advertisement. A native charging
 report can establish the dock timestamp even without a handle broadcast.
+When a confirmed stream ends in idle, a charging report from the paired
+charger can resolve that idle state too. A report sampled before the stop
+cannot clear it. A newer handle state supersedes that idle observation.
 
 A new active edge during the three-second release window triggers a status
 check on the verified client. The bridge finishes an in-flight request,
@@ -902,6 +906,15 @@ corroboration. Neither check changes the polling schedule.
 
 When the start is unknown, the first timer can legitimately be high. A
 bad first reading may briefly appear until subsequent progress corrects it.
+
+A dock and pickup can both fall between two running status replies. During
+a confirmed stream the bridge remembers those paired charger edges after
+the last accepted timer. Two advancing lower readings after pickup must
+pass the rollback check. The new timer must be more than five seconds below
+the old one and within elapsed time since pickup plus five seconds. The
+first session then closes at docking with its last accepted duration. The
+new timer dates the second start. A continuing timer clears the edge pair.
+Without both edges a rollback can still correct a stale clock.
 
 A backward sector needs a second consistent observation. The reference is
 the last accepted sector, even after a correction. An empty `0xF0` placeholder
@@ -985,7 +998,12 @@ finalized, a later `FF29` record is matched to it and refines it without
 increasing `sessions_today` twice. When joining without an observed start,
 the first valid bridge timer estimates the start relative to the read
 time. A confirmed rollback also corrects the estimate. A resumed session
-keeps its predecessor's start. The matching window stays at two minutes.
+keeps its predecessor's start. For an unseen record, the nearest local
+start within two minutes qualifies only if the two brushing intervals
+overlap when both durations are known. Touching endpoints are separate.
+The same check applies to Last session restored after a reload. An older,
+disjoint record can increase today's count while leaving the latest
+summary and display face intact.
 When an authoritative correction crosses local midnight, only the matching
 session changes the current day's count. A duplicate record does not move it
 again. Before a config entry reload, the coordinator publishes a stopped

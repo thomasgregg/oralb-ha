@@ -233,11 +233,22 @@ has stopped before the handle reports a state. The state can briefly be
 unknown. Fresh running evidence takes effect immediately, even during the
 charger's preliminary checks.
 
-In [v0.7.50b4](releases/v0.7.50b4.md), docking confirmed by iO Sense alone
-also lets the next pickup clear the charging display. If you lift the brush
+In [v0.7.50b5](releases/v0.7.50b5.md), the paired iO Sense can confirm
+charging after the motor goes idle, even if the handle sends no further
+broadcast. The next pickup clears the charging display. If you lift the brush
 again while the charger connection is closing, Oral-B Live finishes any
 Bluetooth request already in progress and checks the handle on the same
 connection. A pickup alone still does not count as brushing.
+
+A quick stop and restart can fall between status checks. If Home Assistant
+sees both docking and pickup, a reset brush timer that advances again can
+confirm a separate session. A continuing timer still counts once. If a
+saved record arrives later, two sessions with separate time intervals
+stay distinct even when they started less than two minutes apart.
+
+An occasional unknown charger status leaves the live display running.
+If the charger keeps returning unknown and brush reads also fail, the
+existing 15-second check releases the stalled connection for recovery.
 
 Some handles keep showing the menu while the timer advances. The
 integration protects those observations from expiry. For automations,
