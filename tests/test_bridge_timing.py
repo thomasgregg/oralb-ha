@@ -28,9 +28,10 @@ def test_auxiliary_schedule(observed, resumed, lost):
     ]
     assert slots[4] == ("FF08" if resumed else "FF09" if lost else "FF05")
     assert slots.index("FF05") <= 6
-    assert slots.index("FF26") <= 12
+    assert "FF26" not in slots
+    assert slots.index(None) == (12 if lost and not resumed else 6)
     assert slots[34::30] == ["FF05"] * 10
-    assert slots.count("FF26") == slots.count("FF2D") == 1
+    assert slots.count(None) == slots.count("FF2D") == 1
     assert slots.count("FF05") == 11
     assert slots.count("FF07") == (12 if observed else 32)
     assert slots.index("FF07", 2) <= 11
@@ -308,9 +309,12 @@ def test_full_session_with_proxy_delay_and_first_sector_loss(latency, lose_first
             ]
             assert c.data["battery"] == 63
             assert c.data["mode"] == "whiten"
-            assert c.data["sector_times"] == [20] * 6
+            assert "FF26" not in requests
+            assert c.data["sector_times"] is None
+            assert c.data["number_of_sectors"] == 6
             assert c._session_sectors == set(range(1, 7))
             await r.advance(45)
+            assert c.data["sector_times"] == [20] * 6
             assert c.data["sessions_today"] == 1
             assert c.data["last_session_sectors"] == 6
             assert c.data["last_session_mode"] == "whiten"
@@ -427,17 +431,53 @@ def test_first_sector_retry_uses_the_existing_slot(latency, first, retry):
             r.advert(OWN, bits=0x48)
             await r.advance(45)
             start = requests.index("FF0B")
-            live = requests[start:start + 26]
-            assert live[::2] == ["FF0B"] * 13
-            aux = live[1::2]
-            assert aux[3::5] == ["BRUSH_STATUS"] * 2
-            assert aux[2] == "FF09"
-            assert aux[4] == ("FF09" if retry else "FF05")
-            assert aux[6] == ("FF05" if retry else "FF26")
-            assert aux[12] == ("FF26" if retry else "FF09")
+            assert "FF26" not in requests
+            aux = [
+                "FF08", "FF07", "FF09", "BRUSH_STATUS",
+                "FF09" if retry else "FF05", "FF08", "FF05" if retry else None,
+                "FF09", "BRUSH_STATUS", "FF08", "FF09", "FF07",
+                None if retry else "FF09", "BRUSH_STATUS", "FF08",
+            ]
+            expected = [item for slot in aux for item in ("FF0B", slot) if item]
+            assert requests[start:start + len(expected)] == expected
             assert c.data["battery"] == 63
-            assert c.data["sector_times"] == [20] * 6
+            assert c.data["sector_times"] is None
             if retry:
                 assert sectors[1] - sectors[0] == pytest.approx(2 * max(1, 2 * latency))
                 assert 1 in c._session_sectors
     asyncio.run(exercise())
+
+
+def test_issue_70_continuous_run_with_two_advancing_lower_samples(caplog):
+    """Replay the 18 Dec FF08 timeline independently of the polling experiment."""
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            # Milliseconds from the first run status. The missing reply at
+            # +38.092 s supplies no timer evidence and cannot confirm the drop.
+            previous = 0
+            for offset, raw in (
+                (2253, "0003"), (16181, "0011"), (22734, "0018"),
+                (29083, "0002"), (45058, "0012"), (46081, "0013"),
+                (49562, "0016"), (51815, "0018"), (150326, "0203"),
+                (153755, "0206"), (156468, "0206"),
+            ):
+                await h._advance((offset - previous) / 1000)
+                previous = offset
+                await read("FF08", bytes.fromhex(raw))
+                if offset == 29083:
+                    assert c._bridge_timer.accepted[0] == 24
+                    assert c.data["time"] >= 24
+                if offset == 45058:
+                    assert c.data["time"] == 18
+            c._charger_session_ended()
+            await h._advance(21)
+            assert c.data["last_session_duration"] == 126
+            assert c.data["sessions_today"] == 1
+
+    with caplog.at_level("DEBUG", logger="oralb_live.coordinator"):
+        asyncio.run(exercise())
+    assert "held suspect bridge timer 2" in caplog.text
+    assert "to 18s (last accepted 24s, 22.3s ago)" in caplog.text

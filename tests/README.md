@@ -271,16 +271,21 @@ Run `python -m pytest -q tests/test_bridge_timing.py` for the focused suite.
 Run `python -m pytest -q` for all integration tests. These tests use a
 virtual clock and simulated Bluetooth replies.
 
+- Replay the 18 December timer samples from #70. Hold the first low
+  reading, accept the advancing lower timer and save one 126-second session.
+  This checks the response to the readings. Testing whether the request
+  triggers them requires a real handle.
 - Check startup and ten repeated polling schedules with and without a
   usable mode, a reconnect and a lost first sector. Check the maximum gaps
   between timer, sector and status requests, including across schedule boundaries.
 - Run a 125-second, six-sector session at 0.33, 0.85 and 1.4 seconds per
   reply. Drop the first sector response and return a stale initial mode.
-  Verify the pressure sequence, corrected mode, battery, schedule, actual
+  Verify the pressure sequence, corrected mode, battery, post-session schedule, actual
   sector observations, session count and locally saved duration.
 - Exercise missing, truncated and `0xF0` first replies, plus valid first
   and final sectors, with up to 1.4 seconds of latency per request.
-  Check the retry slot and verify the pressure, stop, battery and pacer reads.
+  Check both pressure-only slots (6 or 12) and verify that the bridge skips
+  live FF26 while preserving the other requests.
 - Stop after duplicate spikes and after a brief burst of advancing stale
   values. Verify that the first good reading restores the local duration,
   that a genuine correction sticks and that the old anchor expires.

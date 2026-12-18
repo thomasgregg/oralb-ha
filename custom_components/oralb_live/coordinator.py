@@ -1353,7 +1353,13 @@ class OralBLiveCoordinator:
                     self._begin_session(confirmed=True, initial_seconds=seconds)
                     self._start_charger_ticker()
                 elif corrected:
-                    # Two coherent readings corrected a stale high anchor.
+                    # The native timer changed course without a session boundary.
+                    _LOGGER.debug(
+                        "%s: bridge timer correction from %ss displayed to %ss "
+                        "(last accepted %ss, %.1fs ago)",
+                        self.name, self.data.get("time"), seconds, previous[0],
+                        now - previous[1],
+                    )
                     self._session_max_time = seconds
                 if self._bridge_join is not None and (previous is None or corrected):
                     # Only the native clock can date a late join. Subtract the

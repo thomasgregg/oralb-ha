@@ -65,7 +65,7 @@ Home Assistant checks each nearby iO Sense against the brush address in
 the config entry. A match lets Home Assistant read through the charger
 without taking over the brush's connection. Other chargers are ignored.
 
-The live bridge aims for one pressure sample per second. It asks for one
+The live bridge aims for one pressure sample per second. It asks for up to one
 other value per cycle, starting with the timer, mode and pacer sector.
 The display advances locally between brush readings. A slow Bluetooth
 proxy can stretch each cycle, and very short changes can fall between
@@ -76,8 +76,13 @@ uses an early slot to try again.
 This helps capture the first interval on slow proxies. Repeating the same
 implausibly high timer value no longer confirms a jump in brushing time.
 
-Battery, pacer configuration and brush-head life can arrive later in
-the session. Battery still gets the first read when the motor stops.
+Battery and brush-head life can arrive later in the session. Battery still
+gets the first read when the motor stops.
+
+In the [diagnostic beta](releases/v0.7.51b1.md), the bridge reads the pacer
+schedule after brushing and skips that request during the live session.
+The stable release also reads it during brushing. Without a known schedule,
+the sector display relies on incoming readings for progress.
 See [bridge timing](docs/protocol.md#live-bridge-timing) for the read order.
 
 When live charger data is unavailable, Oral-B Live can fall back to brush

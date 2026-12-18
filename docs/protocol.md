@@ -675,9 +675,11 @@ post-session reads to continue. Time waiting to acquire the lock is outside
 that transaction budget. Cancellation cannot retract commands already sent.
 An identical late response that arrives after the next command's delimiter
 remains indistinguishable because the protocol has no transaction IDs.
-Debug logging includes native brush status and selected `FF07`, `FF08`,
-`FF09` and `FF26` replies with stream and cycle numbers. Redact Bluetooth
-addresses and personal information before sharing logs.
+Debug logging includes native brush status and live `FF07`, `FF08` and
+`FF09` replies with stream and cycle numbers. The diagnostic beta also logs
+the skipped live `FF26` slot, elapsed request time, rejected replies, errors
+and accepted timer corrections. Request time includes writes and the reply
+wait. Redact Bluetooth addresses and personal information before sharing logs.
 
 Passthrough succeeds only while the charger is connected to the brush. It does
 not force the charger to establish that private connection.
@@ -928,6 +930,15 @@ configuration to 12. A final-sector marker (`0xFF`) is valid. The retry
 keeps pressure and status slots intact. On a reconnect that already
 used timer attempts, battery and timer swap cycles 0 and 4 and the extra
 sector retry is omitted. See [polling.py](../custom_components/oralb_live/polling.py).
+
+[v0.7.51b1](../releases/v0.7.51b1.md) tests the timer reset reported in
+[issue #70](https://github.com/thomasgregg/oralb-ha/issues/70). The bridge
+requests only pressure in the live `FF26` cycle (6, or 12 after an early
+sector retry). Other cycle numbers stay the same. A slow connection can
+reach the next cycle sooner because there is one fewer request. The
+post-session schedule read and direct mode are unchanged. Without a known
+schedule, live `FF09` readings can still supply sector and count, but local
+interpolation waits for a schedule.
 
 A separate 1 Hz ticker advances the display between native readings.
 The existing 1.5-second request deadline covers writes and reply together.

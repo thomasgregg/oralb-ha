@@ -234,10 +234,11 @@ def test_pre_run_preserves_startup_reads_and_rechecks_mode(first_mode):
             r.brush_status[OWN] = 4
             await r.advance(18)
             assert len(values) >= 2
-            assert c.data["sector_times"] == [20] * 6
+            assert c.data["sector_times"] is None
             assert c.data["mode"] == "whiten" and not assumed(c, "mode")
             r.brush_status[OWN] = 2
             await r.advance(30)
+            assert c.data["sector_times"] == [20] * 6
             assert c.data["last_session_mode"] == "whiten"
             assert c.data["sessions_today"] == 1
     asyncio.run(exercise())

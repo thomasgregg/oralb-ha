@@ -320,3 +320,26 @@ def test_late_timer_response_cannot_complete_a_battery_request(bridge):
         assert_clean(bridge)
 
     asyncio.run(exercise())
+
+
+def test_request_diagnostics_distinguish_reply_rejection_and_timeout(bridge, caplog):
+    async def exercise():
+        replies = iter(["37c108ff0101020012", "37c108ff010000", None])
+
+        async def write(uuid, payload, **kwargs):
+            if payload == charger.IOSENSE_PROTOCOL_END:
+                if raw := next(replies):
+                    bridge._on_read(None, bytearray.fromhex(raw))
+
+        bridge._client.write_gatt_char = AsyncMock(side_effect=write)
+        assert await bridge._async_passthrough("FF08") == bytes([0, 18])
+        assert await bridge._async_passthrough("FF08") is None
+        assert await bridge._async_passthrough("FF08") is None
+        assert_clean(bridge)
+
+    with caplog.at_level("DEBUG", logger=charger.__name__):
+        asyncio.run(exercise())
+    assert "FF08 reply in " in caplog.text
+    assert "FF08 rejected in " in caplog.text
+    assert "FF08 failed after " in caplog.text
+    assert "ms (TimeoutError)" in caplog.text

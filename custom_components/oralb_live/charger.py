@@ -835,10 +835,21 @@ class IOSenseBridge:
                 self.data["last_response_latency_ms"] = round(
                     (loop.time() - started) * 1000, 1
                 )
+                _LOGGER.debug(
+                    "iO Sense %s %s %s in %.1f ms",
+                    self.address, short_uuid or command.name,
+                    "rejected" if isinstance(response, dict) and not response["success"]
+                    else "reply",
+                    self.data["last_response_latency_ms"],
+                )
                 return response
             except (BleakError, TimeoutError) as err:
                 label = f"passthrough {short_uuid}" if short_uuid else f"GET {command.name}"
-                _LOGGER.debug("iO Sense %s failed: %s", label, err)
+                _LOGGER.debug(
+                    "iO Sense %s failed after %.1f ms (%s) on %s: %s",
+                    label, (loop.time() - started) * 1000,
+                    type(err).__name__, self.address, err,
+                )
                 return None
             finally:
                 self._clear_pending(future)
@@ -1070,7 +1081,7 @@ class IOSenseBridge:
                     # On a slow reconnect, waiting through the entire startup
                     # cadence can outlast the pause grace. Give the tracker
                     # two early raw timer samples and room for one lost reply.
-                    # Keep two reads per tick and resume the normal startup
+                    # Keep at most two reads per tick and resume the normal startup
                     # sequence once the timer evidence resolves the boundary.
                     reading_continuation = self.parent.charger_continuation_pending
                     if reading_continuation:
@@ -1083,7 +1094,12 @@ class IOSenseBridge:
                             resumed=bool(continuation_reads),
                             first_sector_missing=first_sector_missing,
                         )
-                    if action == "BRUSH_STATUS":
+                    if action is None:
+                        _LOGGER.debug(
+                            "iO Sense %s stream %s tick %s skipping live FF26",
+                            self.address, generation, live_tick,
+                        )
+                    elif action == "BRUSH_STATUS":
                         await self._async_get(ChargerCommand.BRUSH_STATUS)
                     else:
                         value = await self._async_passthrough(action)
@@ -1093,7 +1109,7 @@ class IOSenseBridge:
                             first_sector_missing = (
                                 not value or len(value) < 3 or value[0] == 0xF0
                             )
-                        if action in {"FF07", "FF08", "FF09", "FF26"}:
+                        if action in {"FF07", "FF08", "FF09"}:
                             _LOGGER.debug(
                                 "iO Sense %s stream %s tick %s %s=%s",
                                 self.address, generation, live_tick, action,
