@@ -568,6 +568,8 @@ The main entities follow the structure expected by
 | Pressure | `pressure` translation key |
 | Mode | `mode` translation key |
 | Battery | Battery device class |
+| Brush-head days left | `refill_days` → `brush_head` (calendar days) |
+| Brush-head time left | `refill_brushing_time` → `head_time` (hours of active brushing) |
 | Routine target | `routine_length` translation key, reported in seconds |
 | Session recap | `last_session` translation key, with duration in its attributes or through the `last_session_duration` translation key |
 | Completion verdict | `smiley` translation key and the retained session's `display_face` attribute |
@@ -597,6 +599,31 @@ attribute, **Pacer sector count** and its `sector_times_seconds` attribute,
 and the toothbrush state's `data_source` while the motor is running. Include
 the card version and sector-count setting when reporting a mismatch.
 [Issue #61](https://github.com/thomasgregg/oralb-ha/issues/61)
+
+**Show the brush-head countdown**
+
+[Toothbrush Card v0.36.0](https://github.com/mtheli/toothbrush-card/releases/tag/v0.36.0)
+and later can show either or both counters. Both diagnostic sensors are disabled
+by default.
+
+1. In Home Assistant, open **Settings → Devices & services → Oral-B Live** and
+   select the **toothbrush** device. The counters belong to the handle, even
+   when you use an iO Sense charger.
+2. Expand the disabled entities and enable **Brush head remaining** for days,
+   **Brush head brushing time remaining** for hours, or both.
+3. In the card editor, place the readings in chips or corners. To show both
+   alongside the battery, add this layout to the card configuration above
+   or merge the readings into your existing layout.
+
+```yaml
+layout:
+  chips: [battery, brush_head, head_time]
+```
+
+The brush reports the time left directly. It supplies no lifetime total for
+calculating a wear percentage. If a counter is missing, check that the handle
+has reported a value and that its refill reminder is active. The card hides
+unknown or unavailable readings and counters with `refill_state: off`.
 
 A simple session log:
 
