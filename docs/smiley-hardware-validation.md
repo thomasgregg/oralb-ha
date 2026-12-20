@@ -1,17 +1,54 @@
 # Display-face hardware validation
 
-This working log correlates the physical Oral-B handle display with the raw
-display-face value exposed by Oral-B Live. It supports
-[Toothbrush Card issue #20](https://github.com/mtheli/toothbrush-card/issues/20).
+This log pairs handle photos with the display-face code reported by Oral-B
+Live. See [Toothbrush Card #29](https://github.com/mtheli/toothbrush-card/issues/29)
+for Tongue Clean and [#20](https://github.com/mtheli/toothbrush-card/issues/20)
+for the earlier comparison across modes. For current retry behaviour see
+[direct FF0A handling](protocol.md#direct-notification-stream).
 
-This is a historical hardware-observation log, not the current retry policy.
-The observations below are preserved as captured. See the
-[current FF0A handling](protocol.md#direct-notification-stream) and
-[v0.7.42 release notes](../releases/v0.7.42.md) for confirmed-absence suppression
-and the limits of software-only validation. Changes to retries do not change
-the face mappings or establish support on additional handles.
+## December 2026 Tongue Clean tests
 
-## Test device
+On 20 December, an Oral-B iO 10 ran freely in air in Tongue Clean mode.
+The handle reported iO Series, model ID 54, BLE protocol 9 and firmware
+revision 88. Home Assistant used charger priority with no active iO Sense
+bridge. Each row represents one run. Multiple photos at the same time
+capture different frames of the animation.
+
+| Handle timer | Direct FF0A | Photographed display | Mode saved in Last session |
+| --- | --- | --- | --- |
+| 0:22 | `special_6` | Round eyes and smile, also a laughing face | `intense` (stale menu value) |
+| 0:26 | `special_6` | Round eyes and smile, also a laughing face | `tongue_clean` |
+| 0:28 | `special_6` | Round eyes and smile, also a laughing face | `tongue_clean` |
+| 0:29 | `special_6` | Round eyes and smile, also a laughing face | `tongue_clean` |
+| 0:30 | `special_9` | Star eyes and smile | `tongue_clean` |
+
+| 0:29 · `special_6` | 0:30 · `special_9` |
+| :---: | :---: |
+| <img src="images/io10-tongue-clean-29s.png" alt="Round eyes and smile at 0:29" width="130"> | <img src="images/io10-tongue-clean-30s.png" alt="Star eyes and smile at 0:30" width="130"> |
+
+All five **Last session** records used `source: advertisement` for local
+session reconstruction and `display_face_source: direct_brush` for the
+result. The face came from FF0A. At 29 seconds the live Smiley showed the
+result for only 222 ms. At 30 seconds it appeared about 12.6 seconds after
+the summary. Check the retained `display_face` against the duration and
+start time, even if Smiley has already returned to `off`.
+
+The 22-second run exposed a separate mode issue. Home Assistant saw
+`selection_menu` (Intense), then `post_brushing_summary` (Tongue Clean,
+22 seconds) with no intervening running state. Oral-B Live saved the
+menu mode before processing the mode in the summary. The
+[session reconstruction rule](protocol.md#session-reconciliation) now uses
+the valid summary mode when that packet first confirms brushing. Automated
+tests replay this transition. The table preserves the original measurements.
+
+For Tongue Clean on this handle, the observations support an ordinary smile
+for `special_6` and star eyes for `special_9`. Use the mode and the reported
+code together. One photographed 30-second result cannot establish a time
+threshold. The earlier unphotographed 29-second result below also carried
+`special_9` on different firmware. Other modes and handles need separate
+validation.
+
+## August 2026 test device
 
 | Field | Value |
 | --- | --- |
@@ -97,7 +134,7 @@ manually at exactly 1:51.
 | Direct FF0A result | `special_5`, raw 5, source `direct_brush` |
 | Direct battery read | 98%, source `direct_brush` |
 
-## Issue-ready conclusion
+## August 2026 conclusions
 
 One controlled observation on BLE model ID 54, protocol 8, firmware
 `00.82.26` pairs `special_6` with an ordinary blue smiling face with round eyes
