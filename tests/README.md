@@ -299,6 +299,10 @@ virtual clock and simulated Bluetooth replies.
   After a status timeout, check for a single 22 → 20 correction. After a
   missed timer read alone, verify continuous counting through the 13.638s
   gap. Check recovery on timer progress, a running reply and a new session.
+- Replay the Beta 5 Tongue Clean stops. Check the live peaks of 19 and
+  25 seconds, then verify the handle summaries update the same history
+  rows from 19 to 20 and 24 to 25. Simulate idle and charging replies
+  at three latencies, including a display tick during the request.
 - Deliver a simulated 25-second handle summary 35.64 seconds after idle
   with a final native reading of 20. Check the 40-second cutoff, five-second
   gain limit, elapsed time at stop, stale packets, duplicate summaries,

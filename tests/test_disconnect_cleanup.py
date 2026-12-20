@@ -413,7 +413,7 @@ def test_explicit_charger_disconnect_ends_session_without_backend_callback():
         await drain_callbacks(tasks)
         assert not owner._session_running
         assert not owner.parent.data["live"]
-        owner.parent._charger_session_ended.assert_called_once_with()
+        owner.parent._charger_session_ended.assert_called_once_with(sampled_at=None)
 
     asyncio.run(exercise())
 

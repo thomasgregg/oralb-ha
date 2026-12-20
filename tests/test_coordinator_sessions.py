@@ -901,7 +901,7 @@ class PauseResumeSessionTests(unittest.TestCase):
         c = self._coordinator()
         c._start_charger_ticker = lambda: None
         c._cancel_charger_ticker = lambda: None
-        c._advance_charger_timer = lambda: None
+        c._advance_charger_timer = lambda *, sampled_at=None: None
         c._charger_session_started(confirmed=True)
         original_start = c._session_start
         c._track_session_time(20, confirm_session=True)
