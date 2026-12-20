@@ -566,6 +566,18 @@ class OralBLiveCoordinator:
         if seconds > MAX_SESSION_SECONDS:
             # Keep the state edge even when its timer bytes are unusable.
             seconds = self._session_max_time if self._session_active else 0
+        # A summary can be the first evidence of brushing after a menu.
+        # Remember this before timer progress (or expired-menu recovery)
+        # confirms the session. A mode observed during a run takes precedence.
+        summary_after_menu = (
+            track_session
+            and state_raw in {9, 10}
+            and (self._tracked_state_raw == 8 or self._expired_menu_timer is not None)
+            and not self._session_confirmed
+            and self._pending_session is None
+            and self._resume_at_deadline is None
+            and self._late_continuation_candidate is None
+        )
         expired, self._expired_menu_timer = self._expired_menu_timer, None
         if (
             track_session and expired and state_raw in {9, 10}
@@ -588,6 +600,11 @@ class OralBLiveCoordinator:
         # transition ends the session.
         if self._session_active or state_raw not in PASSIVE_SESSION_ACTIVE_STATES:
             self._track_session_time(self.data["time"], confirm_session=track_session)
+        if summary_after_menu and self._session_active and self._session_confirmed:
+            # _apply_state snapshots the session before _apply_mode runs.
+            summary_mode = MODES.get(payload[ADV_IDX_MODE])
+            if summary_mode not in (None, "off", "settings"):
+                self._session_mode = summary_mode
         self._apply_state(
             state_raw,
             track_session=track_session,

@@ -1125,6 +1125,13 @@ availability never changes, a near-zero timer followed by forward progress
 after a gap can identify the next session. For menu-only
 advertisements, sector samples count after the brush timer confirms movement.
 
+If a summary advertisement (state 9 or 10) first confirms brushing after
+a provisional selection menu, the local record takes the brushing mode
+from that summary. This also applies when the timer recovers an expired
+menu. A confirmed run keeps its observed mode. Idle, charging, off,
+settings and unknown values cannot supply a replacement through this path.
+See the [iO 10 Tongue Clean captures](smiley-hardware-validation.md#december-2026-tongue-clean-tests).
+
 `FF29` belongs to the brush and retains its latest summary. It is not a dump
 of a charger queue and does not contain per-second pressure distribution or
 per-zone pressure time. It also has no display-face field, so Oral-B Live keeps

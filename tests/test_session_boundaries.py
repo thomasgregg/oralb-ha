@@ -339,3 +339,70 @@ def test_rollback_corrects_late_join_start_without_inheriting_stale_time():
             assert c.data["last_session_start"] == start
             assert c.data["last_session_duration"] == 4
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("summary", "duration", "mode", "face"),
+    [(10, 22, 6, 6), (9, 29, 6, 6), (10, 30, 6, 9), (9, 95, 0, 5)],
+)
+def test_summary_confirms_menu_with_different_mode(summary, duration, mode, face):
+    """The iO 10 can skip running and first show the chosen mode at stop."""
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c.async_start()
+            h.responses[const.CHAR_SMILEY] = bytes([face])
+            await h._feed(8, 0, protocol=9, mode=4)
+            assert c.data["mode"] == "intense"
+            await h._advance(duration)
+            await h._feed(summary, duration, protocol=9, mode=mode)
+            await h._advance(1)
+            await h._feed(2, 0, protocol=9, mode=7)
+            await h._advance(20)
+            assert c.data["last_session_mode"] == const.MODES[mode]
+            assert c.data["last_session_duration"] == duration
+            assert c.data["last_session_display_face"] == f"special_{face}"
+            assert c.data["last_session_display_face_source"] == const.DATA_SOURCE_DIRECT
+            assert c.data["sessions_today"] == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("first_state", "end_state", "end_mode"),
+    [(3, 10, 0), (8, 2, 0), (8, 4, 0), (8, 10, 7), (8, 9, 8), (8, 10, 9), (8, 9, 255)],
+)
+def test_stop_preserves_observed_mode(first_state, end_state, end_mode):
+    """Ignore idle defaults, invalid modes and summaries after a known run."""
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c.async_start()
+            await h._feed(first_state, 0, mode=4)
+            await h._advance(22)
+            await h._feed(end_state, 22, mode=end_mode)
+            await h._advance(20)
+            assert c.data["last_session_mode"] == "intense"
+            assert c.data["sessions_today"] == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("first_state", [3, 8])
+def test_summary_preserves_mode_after_active_menu(first_state):
+    """Motor state or earlier menu timer progress already confirmed the mode."""
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c.async_start()
+            await h._feed(first_state, 0, mode=4)
+            await h._advance(12)
+            await h._feed(8, 12, mode=4)
+            await h._advance(10)
+            await h._feed(10, 22, mode=6)
+            await h._advance(20)
+            assert c.data["last_session_mode"] == "intense"
+            assert c.data["last_session_duration"] == 22
+            assert c.data["sessions_today"] == 1
+
+    asyncio.run(exercise())
