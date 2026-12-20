@@ -141,6 +141,11 @@ from .validation import SectorValidator, TimerValidator
 _LOGGER = logging.getLogger(__name__)
 _SESSION_SYNC_RESOLVED_RESULTS = frozenset(("new", "unsupported"))
 
+# An iO Sense can release the handle after the 20 s pause window. Accept
+# only a short tail from the first handle summary, without extending grace.
+_BRIDGE_SUMMARY_WINDOW_SECONDS = 30
+_BRIDGE_SUMMARY_MAX_GAIN_SECONDS = 5
+
 
 def session_store(hass: HomeAssistant, address: str) -> Store:
     """Use the existing per-handle store across upgrades."""
@@ -602,6 +607,10 @@ class OralBLiveCoordinator:
         if track_session and self._hold_if_timer_reset(state_raw, seconds):
             self._push()
             return
+        matched_summary = (
+            track_session and state_raw in {9, 10} and payload[ADV_IDX_TIME_LO] < 60
+            and self._match_late_bridge_summary(sample, seconds, payload[ADV_IDX_MODE])
+        )
         self.data["data_source"] = DATA_SOURCE_ADVERTISEMENT
         if state_raw == 8:
             self._menu_sample = sample
@@ -619,6 +628,7 @@ class OralBLiveCoordinator:
             state_raw,
             track_session=track_session,
             session_seconds=self.data["time"],
+            matched_summary=matched_summary,
         )
         self._apply_advertisement_pressure(
             payload[ADV_IDX_PRESSURE], current=track_session
@@ -654,6 +664,55 @@ class OralBLiveCoordinator:
             # free connection slot.
             if state_raw in SYNC_STATES:
                 self._maybe_schedule_sync()
+
+    def _match_late_bridge_summary(self, sample: float, seconds: int, mode: int) -> bool:
+        """Reconcile the first handle summary after an iO Sense idle edge."""
+        stopped = self._bridge_idle_since
+        recent = self._recent_finalized_session
+        now = time.monotonic()
+        # A new state clears the idle edge. Require both the packet and its
+        # delivery to be recent, with no intervening run or retained record.
+        if (
+            stopped is None or not stopped <= sample <= now
+            or now - stopped > _BRIDGE_SUMMARY_WINDOW_SECONDS
+            or now - sample > SYNC_ADVERTISEMENT_MAX_AGE_SECONDS
+            or self._session_active or self._pending_session is not None
+            or recent is None or recent.source != DATA_SOURCE_CHARGER
+            or recent.duration_source != "brush timer"
+            or recent.logical_generation != self._session_generation
+            or recent.face_generation != self._session_face_generation
+            or recent.mode in (None, "off", "settings")
+            or MODES.get(mode) != recent.mode
+            or self.data["last_session_source"] != DATA_SOURCE_CHARGER
+            or self.data["last_session_start"] != recent.start
+            or self.data["last_session_duration"] != recent.duration
+            or (recent.start, recent.duration) not in self._pending_passive_sessions
+        ):
+            return False
+        # Bound progress at the stop, never at the later summary receipt.
+        # Allow one second for rounding. Display ticks supply no evidence.
+        anchor = self._charger_timer_anchor
+        delta = seconds - recent.duration
+        if (
+            anchor is None or anchor[0] != recent.duration
+            or not 0 <= delta <= _BRIDGE_SUMMARY_MAX_GAIN_SECONDS
+            or delta > stopped - anchor[1] + 1
+        ):
+            return False
+        if delta:
+            index = self._pending_passive_sessions.index((recent.start, recent.duration))
+            self._pending_passive_sessions[index] = (recent.start, seconds)
+            recent.duration = seconds
+            self.data["last_session_duration"] = seconds
+            self.history.put(
+                dt_util.utcnow(), recent.start, seconds, self.data["last_session_target_duration"],
+                self.data["last_session_high_pressure_time"],
+            )
+            self._schedule_history_save()
+            _LOGGER.debug(
+                "%s: late handle summary extended bridge duration by %ss", self.name, delta
+            )
+        return True
 
     def _cancel_menu_timer(self) -> None:
         if self._menu_timer is not None:
@@ -866,8 +925,7 @@ class OralBLiveCoordinator:
     @callback
     def _async_reset_sessions_today(self, now: datetime) -> None:
         """Reset the daily counter at Home Assistant's local midnight."""
-        if self.history.prune(dt_util.utcnow()):
-            self._schedule_history_save()
+        self.prune_history()
         self._sessions_today_date = now.date()
         self._sessions_today_changed = True
         self._pending_legacy_sessions_today = None
@@ -2228,12 +2286,21 @@ class OralBLiveCoordinator:
         self._latest_session_record_key = record_key(
             stored.get("last_session_key")
         )
-        self.history.restore(stored.get("session_history"), dt_util.utcnow())
+        self.history.restore(
+            stored.get("session_history"), dt_util.utcnow(), stored.get("history_updated_at")
+        )
         self._session_records_loaded = True
 
     async def _async_save_session_records(self) -> None:
         """Persist record identities alongside the backwards-compatible marker."""
         await self._store.async_save(self._session_store_data())
+
+    def prune_history(self) -> bool:
+        """Expire old rows and persist the change even while the brush sleeps."""
+        if not self.history.prune(dt_util.utcnow()):
+            return False
+        self._schedule_history_save()
+        return True
 
     def _schedule_history_save(self) -> None:
         """Coalesce local writes and let HA flush on shutdown."""
@@ -2245,6 +2312,9 @@ class OralBLiveCoordinator:
         self._history_dirty = False
         return {
             "session_history": self.history.dump(),
+            "history_updated_at": (
+                self.history.updated_at.isoformat() if self.history.updated_at else None
+            ),
             "last_session_ts": self._last_synced_session_ts,
             "last_session_key": (
                 list(self._latest_session_record_key)
@@ -2574,6 +2644,7 @@ class OralBLiveCoordinator:
         track_session: bool = True,
         confirm_session: bool | None = None,
         session_seconds: int | None = None,
+        matched_summary: bool = False,
     ) -> bool:
         """Apply brush state and report whether it recorded a completed session."""
         session_recorded = False
@@ -2638,6 +2709,7 @@ class OralBLiveCoordinator:
             track_session
             and self.mode != CONNECTION_MODE_LIVE
             and summary_state
+            and not matched_summary
             and (summary_only_edge or unconfirmed_menu_summary)
         ):
             # Summary-only observations still need retained-session recovery

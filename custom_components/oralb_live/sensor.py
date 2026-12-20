@@ -6,6 +6,7 @@ keep working, with additional session, display, battery and brush diagnostics.
 
 from __future__ import annotations
 
+from asyncio import TimerHandle
 from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
@@ -55,6 +56,7 @@ from .const import (
     brush_device_name,
 )
 from .coordinator import OralBLiveCoordinator
+from .history import RETENTION
 from .protocol import oscillation_angle_degrees
 
 
@@ -475,7 +477,8 @@ async def async_setup_entry(
         ),
     )
     async_add_entities(
-        OralBLiveSensor(coordinator, description) for description in SENSORS
+        [OralBLiveSensor(coordinator, description) for description in SENSORS]
+        + [SessionHistorySensor(coordinator)]
     )
     charger_added = False
 
@@ -518,6 +521,55 @@ async def async_setup_entry(
             _async_add_charger,
         )
     )
+
+
+class SessionHistorySensor(SensorEntity):
+    """Report only the local history count and a change timestamp."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "session_history"
+    _unrecorded_attributes = frozenset({"updated_at"})
+
+    def __init__(self, coordinator: OralBLiveCoordinator) -> None:
+        self.coordinator = coordinator
+        self._attr_unique_id = f"{coordinator.address}-session_history"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, coordinator.address)})
+        self._expiry: TimerHandle | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self.coordinator.history.subscribe(self._publish))
+        self.async_on_remove(self._cancel_expiry)
+        self._expire()
+
+    def _cancel_expiry(self) -> None:
+        if self._expiry is not None:
+            self._expiry.cancel()
+            self._expiry = None
+
+    @callback
+    def _expire(self) -> None:
+        # A change already notifies the listener.
+        if not self.coordinator.prune_history():
+            self._publish()
+
+    @callback
+    def _publish(self) -> None:
+        history = self.coordinator.history
+        self._cancel_expiry()
+        if history.rows:
+            # The lower bound is inclusive. Expire just after it, even
+            # while the brush is sleeping, without polling the handle.
+            expires = min(row.start for row in history.rows) + RETENTION
+            delay = max(0, (expires - dt_util.utcnow()).total_seconds()) + 0.001
+            self._expiry = self.hass.loop.call_later(delay, self._expire)
+        self._attr_native_value = len(history.rows)
+        self._attr_extra_state_attributes = {
+            "updated_at": history.updated_at.isoformat() if history.updated_at else None,
+        }
+        self.async_write_ha_state()
 
 
 class OralBLiveSensor(RestoreSensor):

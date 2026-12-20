@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -50,11 +51,29 @@ class SessionHistory:
 
     def __init__(self) -> None:
         self.rows: list[Summary] = []
+        self.updated_at: datetime | None = None
+        self._listeners: set[Callable[[], None]] = set()
+
+    def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Watch the public list, independently of live Bluetooth updates."""
+        self._listeners.add(listener)
+        return lambda: self._listeners.discard(listener)
+
+    def _changed(self, now: datetime) -> None:
+        # Distinguish corrections even within a single clock tick.
+        if self.updated_at is not None and now <= self.updated_at:
+            now = self.updated_at + timedelta(microseconds=1)
+        self.updated_at = now.astimezone(UTC)
+        for listener in tuple(self._listeners):
+            listener()
 
     def prune(self, now: datetime) -> bool:
         size = len(self.rows)
         self.rows = [row for row in self.rows if now - RETENTION <= row.start <= now]
-        return len(self.rows) != size
+        if len(self.rows) == size:
+            return False
+        self._changed(now)
+        return True
 
     def by_key(self, key: RecordKey) -> Summary | None:
         return next((row for row in self.rows if row.key == key), None)
@@ -73,18 +92,34 @@ class SessionHistory:
             routine = None
         if type(pressure) not in (int, float) or not 0 <= pressure <= duration:
             pressure = None
-        self.prune(now)
         if key is None:
             observation = start
-        self.rows = [
-            row for row in self.rows
-            if not (row.key is None and row.start == observation)
-            and not (key is not None and row.key == key)
-        ]
-        if start >= now - RETENTION:
-            self.rows.append(Summary(start.astimezone(UTC), duration, routine, pressure, key))
+        # Apply expiry and replacement atomically. Binding a private FF29
+        # identity alone must not trigger another read of the same week.
+        kept = []
+        removed = []
+        cutoff = now - RETENTION
+        for row in self.rows:
+            if (
+                not cutoff <= row.start <= now
+                or (row.key is None and row.start == observation)
+                or (key is not None and row.key == key)
+            ):
+                removed.append(row)
+            else:
+                kept.append(row)
+        self.rows = kept
+        if start >= cutoff:
+            summary = Summary(start.astimezone(UTC), duration, routine, pressure, key)
+            self.rows.append(summary)
+            if len(removed) == 1 and removed[0].public() == summary.public():
+                return
+        elif not removed:
+            return
+        self._changed(now)
 
-    def restore(self, raw: Any, now: datetime) -> None:
+    def restore(self, raw: Any, now: datetime, updated_at: Any = None) -> None:
+        """Restore before entities subscribe, accepting stores without a stamp."""
         if not isinstance(raw, list):
             return
         for item in raw:
@@ -102,6 +137,15 @@ class SessionHistory:
                 continue
             self.put(now, start, item.get("duration"), item.get("routine_length"),
                      item.get("pressure_seconds"), key=key)
+
+        self.updated_at = now if raw else None
+        if isinstance(updated_at, str) and len(raw) == len(self.rows):
+            try:
+                stamp = datetime.fromisoformat(updated_at)
+                if stamp.tzinfo is not None and stamp <= now + timedelta(seconds=1):
+                    self.updated_at = stamp.astimezone(UTC)
+            except (ValueError, OverflowError):
+                pass
 
     def dump(self) -> list[dict[str, Any]]:
         return [dict(row.public(), key=list(row.key) if row.key else None) for row in self.rows]

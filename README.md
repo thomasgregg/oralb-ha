@@ -292,6 +292,14 @@ at the original brushing time. The action makes no Bluetooth requests
 and does not import Recorder history. Removing the brush entry removes
 its local list. Recorder has its own retention settings.
 
+Each brush has a **Session history** diagnostic sensor (translation key
+`session_history`). Its value is the number of sessions returned without date
+filters. Watch its `updated_at` attribute as well as the count. A correction
+can change the start, duration, target or pressure without adding a session.
+The attribute is a UTC timestamp, initially `null` for a new, empty history.
+It is excluded from Recorder. The count follows your Recorder settings.
+The sensor stays available while the brush sleeps and exposes no session list.
+
 ### Restored readings and session history
 
 After a Home Assistant restart or integration reload, **Battery time remaining**,
@@ -322,6 +330,14 @@ in Last session at 20 seconds. If the motor restarted inside the window,
 advancing timer readings can still link the fragments and update that same
 session after the final stop. With too few readings, a continuation can
 still appear as two sessions.
+
+With an iO Sense charger, the live timer advances between brush readings.
+Last session uses the last confirmed timer reading, so the two can differ
+by a few seconds. If the handle sends a matching summary after the
+20-second pause window and within 30 seconds of the stop, Oral-B Live can
+add up to five confirmed seconds to the existing session. It keeps the
+original start and count. A saved record from the handle still takes
+precedence. This check uses existing Bluetooth advertisements.
 
 Reloading the integration while the brush is stopped preserves a completed
 session even during the pause window. After a lost direct connection, the
@@ -368,6 +384,7 @@ another session finishes.
 | Last session | Start time of the latest completed session, its recorded details, and the most recent supported battery diagnostics |
 | Last session duration | Duration of the latest session |
 | Sessions today | Daily session counter, retained across restarts |
+| Session history | Stored sessions in the past 30 days and the last change time in `updated_at` |
 
 The **Pacer sector** entity is the brush's configured timed prompt, not a
 measurement of the brush's physical position. It changes when the pacer
