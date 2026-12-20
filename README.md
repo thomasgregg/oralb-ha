@@ -4,12 +4,13 @@
 
 **Local live brushing data for Oral-B iO toothbrushes and iO Sense chargers in Home Assistant.**
 
-Oral-B Live combines passive Bluetooth updates, a direct toothbrush
-connection, an iO Sense charger bridge, and the brush's retained session
-summary. It provides live timer, pressure, pacer and mode entities, persists
-the latest-session summary and daily session count, and exposes
-supported battery, brush-head, display and charger diagnostics without using
-the Oral-B cloud.
+Watch brushing time, pressure, mode and pacer progress as you brush.
+Check the last session and today's count, or use up to 30 days of local
+history in dashboards and automations. Depending on your brush, you can
+also see the remaining battery runtime, brush-head life and iO Sense
+charger status. No Oral-B account or cloud connection is required.
+
+[Check compatibility](#protocol-and-hardware-compatibility) · [Install](#installation) · [Configure](#configuration) · [View session history](#get-completed-sessions)
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/thomasgregg/oralb-ha/main/docs/images/toothbrush-device.png" alt="Oral-B Live toothbrush device page in Home Assistant" width="900">
@@ -27,8 +28,8 @@ the Oral-B cloud.
 
 - [How it works](#how-it-works)
 - [Connection options](#connection-options)
-- [Comparison with Home Assistant's built-in Oral-B integration](#comparison-with-home-assistants-built-in-oral-b-integration)
 - [Protocol and hardware compatibility](#protocol-and-hardware-compatibility)
+- [Comparison with Home Assistant's built-in Oral-B integration](#comparison-with-home-assistants-built-in-oral-b-integration)
 - [Data sources and fallbacks](#data-sources-and-fallbacks)
 - [Entities](#entities)
 - [Installation](#installation)
@@ -61,80 +62,50 @@ Configure*.
 
 ### Charger/app compatible (recommended)
 
-Home Assistant checks each nearby iO Sense against the brush address in
-the config entry. A match lets Home Assistant read through the charger
-without taking over the brush's connection. Other chargers are ignored.
+Choose this option to keep using the iO Sense display or Oral-B app.
+Oral-B Live automatically checks which nearby charger is paired with
+your brush. With a match, it reads through the charger.
 
-The live bridge aims for one pressure sample per second. It asks for up to one
-other value per cycle, starting with the timer, mode and pacer sector.
-The display advances locally between brush readings. A slow Bluetooth
-proxy can stretch each cycle, and very short changes can fall between
-samples. A suspicious timer reading never blocks a fresh sector update.
+Oral-B Live requests pressure about once a second. The timer advances
+between readings and can briefly pause or correct itself on a slow
+Bluetooth connection. The brush reports the current pacer sector during
+brushing. Oral-B Live reads the full pacer schedule after brushing.
+See [bridge timing](docs/protocol.md#live-bridge-timing) for details.
 
-If the first sector reading says `no_sector` on a normal start, the bridge
-uses an early slot to try again.
-This helps capture the first interval on slow proxies. Repeating the same
-implausibly high timer value no longer confirms a jump in brushing time.
-
-Battery and brush-head life can arrive later in the session. Battery still
-gets the first read when the motor stops.
-
-The bridge reads the pacer schedule after brushing. During brushing,
-it continues to read the current sector. Until a schedule is available,
-the sector display relies on incoming readings for progress.
-See [bridge timing](docs/protocol.md#live-bridge-timing) for the read order.
-
-When live charger data is unavailable, Oral-B Live can fall back to brush
-advertisements from any scanner that hears the brush. If no charger has been
-matched and a connection-capable scanner can reach a recently quiet brush,
-Oral-B Live can also make brief post-session reads.
+When live charger data is unavailable, Oral-B Live can use Bluetooth
+broadcasts from the handle. Without a matched charger, a connectable
+adapter or proxy can also make brief reads for battery and session data
+while the brush is idle.
 
 ### Home Assistant direct
 
-Home Assistant connects directly to the brush. Timer, pressure, pacer, mode
-and state arrive at the brush's fastest available update rate.
+Choose this option for the fastest updates to time, pressure, pacer,
+mode and state. Home Assistant uses the handle's only Bluetooth connection,
+so the charger display and phone app cannot connect to it at the same time.
 
-This is the highest-rate source, but Home Assistant owns the brush's single
-connection slot. The iO Sense display and phone app cannot use the brush at the
-same time.
-
-A connection acquired while the brush is docked can remain active when
-brushing starts, letting Home Assistant receive the session from the start. Oral-B Live
-reconnects automatically if the brush releases an idle connection. It finishes
-cleaning up the old Bluetooth client before reconnecting. The
-complete direct BLE characteristic and advertisement findings are preserved
-in the [protocol reference](docs/protocol.md#direct-toothbrush-ble).
+Home Assistant can stay connected while the brush is docked and reconnects
+automatically if the brush releases the connection. In this mode, session
+history comes from readings Home Assistant observes. See the
+[direct connection reference](docs/protocol.md#direct-toothbrush-ble).
 
 ## Protocol and hardware compatibility
 
-Features depend on the brush's BLE protocol, firmware and available
-characteristics, rather than the marketing series alone. The device information
-shows the reported model, protocol and firmware. Optional readings remain
-`unknown` when the handle does not provide them.
+Check the BLE protocol and firmware in the toothbrush's device information.
+Two brushes in the same series can support different readings.
 
-| BLE protocol | Current support and evidence | Retained session (`FF29`) |
-|---|---|---|
-| 6 | Live values, locally reconstructed sessions and `FF05` battery readings; earlier battery/session fixes were confirmed on firmware 107 | Observed 20- and 21-byte payloads. Field decoding remains disabled pending correlated captures. |
-| 7 | Supported decoder; v0.7.39 beta testing on an iO Series 5, firmware 36 confirmed off-charger battery refresh, dates/counts and pause/separate-session handling | Registered protocol-7/8 layout |
-| 8 | Supported decoder and detailed local captures on an iO Series 10 with iO Sense | Verified protocol-7/8 layout |
-| 9 | Existing decoder compatibility is retained; this does not establish full hardware validation of every feature | Explicitly registered with the protocol-7/8 decoder |
-| Other or unidentified | Available live/advertisement readings depend on the handle; full compatibility is not established | Unregistered versions are not decoded; missing identity can be retried |
+| BLE protocol | Tested features and limitations | Saved session on the handle (`FF29`) |
+| --- | --- | --- |
+| 6 | Live readings, local sessions and battery percentage. Battery and session fixes verified on firmware 107 | Local summary only. The saved record format is still under investigation. |
+| 7 | iO Series 5, firmware 36. Tested battery updates off the charger, dates, counts, pauses and separate sessions | Supported |
+| 8 | iO Series 10 with iO Sense. Live readings and saved records verified on hardware | Supported |
+| 9 | iO Series 10, firmware 88. [Tongue Clean display faces](docs/smiley-hardware-validation.md#december-2026-tongue-clean-tests) verified on hardware | Uses the protocol 7/8 decoder. Feature coverage varies by firmware. |
+| Other or unidentified | Live readings depend on the handle | Local summary only until a supported protocol is identified |
 
-On protocol 6, a zero remaining-runtime field means unavailable rather than zero
-seconds; the valid battery percentage is preserved. Extended battery diagnostics
-also depend on the returned payload and are not guaranteed on every handle.
-
-Display-face support is independent of retained-session decoding. The tested
-protocol-7 iO Series 5 did not expose `FF0A`, so direct reads could not provide a
-face. Confirmed absence stops further direct FF0A reads for that connection's
-service table; transient failures still get bounded retries. Capability is
-reconsidered after reconnects, service changes or a real FF0A notification.
-Advertisement faces can still be used when supplied; missing results remain
-unavailable. This does not add face support to unsupported hardware. See the
-[v0.7.42 release notes](releases/v0.7.42.md) for optional-read handling,
-[v0.7.39 release notes](releases/v0.7.39.md) for the hardware feedback and
-remaining observations, and the
-[protocol reference](docs/protocol.md) for packet layouts and evidence.
+On protocol 6, a reported runtime of zero means the estimate is unavailable. The
+battery percentage can still be valid. Display faces also vary by handle.
+For example, the tested iO Series 5 could supply a session record but
+lacked the direct face reading (`FF0A`). See [missing smileys](#smiley-or-last-session-display-face-is-missing)
+and the [saved record formats](docs/protocol.md#retained-session-summary-ff29).
 
 ## Comparison with Home Assistant's built-in Oral-B integration
 
@@ -153,7 +124,7 @@ different needs:
 | Installation | Included with Home Assistant | Home Assistant Marketplace or manual installation |
 | Live brushing | Time, pressure, timed pacer sector, mode and state when broadcast by the brush | The same card-compatible values through the charger or a direct brush connection |
 | Toothbrush Card mouth graphic | Displays the brush's sequential timed sector | Displays the same sequential timed sector; physical-position protocol research is documented separately and is not exposed as an entity |
-| Completed-session summary | Not provided | Last session, duration and sessions today, retained across Home Assistant restarts |
+| Completed sessions | Not provided | Last session, duration, sessions today and up to 30 days of [local history](#get-completed-sessions) |
 | Detailed session result | Not available | Actual duration, mode, target, pressure summary, ending battery and session ID where supported |
 | Battery | Percentage | Percentage plus estimated brushing runtime remaining on the current charge, voltage, signed current and temperature where supported |
 | Additional brush information | Basic toothbrush information | Smiley, brush-head remainder, pacer setup, target duration and additional iO modes |
@@ -163,98 +134,58 @@ different needs:
 | Oral-B cloud required | No | No |
 | Changes brush or charger settings | No | No; access is read-only |
 
-In **Charger/app compatible**, the iO Sense keeps its private brush connection
-and Oral-B Live obtains live and retained data through the charger. In **Home
-Assistant direct**, Home Assistant takes the brush's single connection for the
-highest-rate notifications, so the app and charger display cannot use the
-brush simultaneously.
-
 Only one integration should manage a given toothbrush in Home Assistant.
 Disable the other config entry for that brush to avoid duplicate devices,
 entities and Bluetooth work.
 
 ## Data sources and fallbacks
 
-On **Toothbrush state**, `connection_mode` is the configured option and
-`data_source` identifies the source of the displayed data. Check
-`live_connection` for a live link and each sensor's `assumed_state` for
-a retained value. A source label alone cannot establish freshness.
+Oral-B Live switches sources automatically within your chosen connection
+mode. Your entity IDs stay the same. On **Toothbrush state**, check
+`connection_mode` for the configured option and `data_source` for the
+source of the displayed reading.
 
-| Data source | Meaning |
+| Data source | Where the reading came from |
 | --- | --- |
-| `charger_bridge` | Charger status or handle readings forwarded through a matched iO Sense |
-| `direct_brush` | Live updates from a direct toothbrush connection |
-| `advertisement` | Passive manufacturer data from the toothbrush |
+| `charger_bridge` | A paired iO Sense charger, including readings it forwards from the handle |
+| `direct_brush` | A direct Bluetooth connection to the handle |
+| `advertisement` | A Bluetooth broadcast from the handle |
 
-Sources are selected automatically inside the chosen connection option.
-Entity IDs stay the same when the source changes. Starting with v0.7.43, an
-advertisement-only scanner can supply brush state, time, sector and
-normal or high pressure readings. While the direct brush or charger bridge
-supplies live brushing data, advertisements can still refresh identity and
-signal strength.
-
-In [v0.7.44](releases/v0.7.44.md), charger/app-compatible mode queues
-nearby chargers for identification after a Home Assistant restart. It
-retries missed identity replies and temporary proxy failures even when
-the charger repeats an unchanged advertisement. A charger is verified
-against its paired brush before it can supply sensor data. When an active
-charger link drops or stops returning usable data, the integration makes
-up to three reconnect attempts while the charger remains reachable.
-[Issue #58](https://github.com/thomasgregg/oralb-ha/issues/58)
-
-The toothbrush can stop advertising while docked or inactive. During normal
-operation, readings retained while the brush is unreachable are marked with
-`assumed_state: true`.
+Check `live_connection` for an active link. If an automation needs a fresh
+reading, also check the individual sensor. A value marked
+`assumed_state: true` may be left over from before the brush went to sleep.
+See [how Oral-B Live chooses a source](docs/protocol.md#which-source-controls-the-brush).
 
 ### Picking up and docking the brush
 
-Picking up the handle and opening
-`selection_menu` alone adds no session. A fresh charging signal from the
-handle or its verified iO Sense clears an unconfirmed menu. If the brush
-goes silent, the menu expires after 90 seconds. Home Assistant then shows
-`unknown` or `unavailable`, depending on connectivity. A later charging
-report can still confirm docking. A power outage alone cannot.
-
-When you pick up the brush again, the charger may report that charging
-has stopped before the handle reports a state. The state can briefly be
-unknown. Fresh running evidence takes effect immediately, even during the
-charger's preliminary checks.
-
-The paired iO Sense can confirm
-charging after the motor goes idle, even if the handle sends no further
-broadcast. The next pickup clears the charging display. If you lift the brush
-again while the charger connection is closing, Oral-B Live finishes any
-Bluetooth request already in progress and checks the handle on the same
-connection. A pickup alone still does not count as brushing.
-
-A quick stop and restart can fall between status checks. If Home Assistant
-sees both docking and pickup, a reset brush timer that advances again can
-confirm a separate session. A continuing timer still counts once. If a
-saved record arrives later, two sessions with separate time intervals
-stay distinct even when they started less than two minutes apart.
-
-An occasional unknown charger status leaves the live display running.
-If the charger keeps returning unknown and brush reads also fail, the
-existing 15-second check releases the stalled connection for recovery.
-
-Some handles keep showing the menu while the timer advances. The
-integration protects those observations from expiry. For automations,
-check `assumed_state` before using retained values. A reachable charger
-alone cannot confirm that a brush reading is current.
-
-The bridge rechecks Mode during brushing. An earlier mode can remain
-visible as assumed while the current reading is missing. Last session can
-omit the mode until the handle supplies its saved record. On a reconnect
-during the pause window, the display can keep advancing from its previous
-value until the brush confirms the timer. A genuine restart can correct it
-downward.
-[Issue #70](https://github.com/thomasgregg/oralb-ha/issues/70)
+Opening the mode menu alone does not count as brushing. Docking clears
+the menu when the brush or paired charger confirms charging. If neither
+reports back, the unconfirmed menu expires after 90 seconds. The state
+can show `unknown` or `unavailable` until the next report. See the
+[pickup and docking rules](docs/protocol.md#menu-pickup-and-docking).
 
 ### Get completed sessions
 
-Use **Developer tools → Actions → Oral-B Live: Get sessions** with any enabled
-sensor on the brush. Pick a brush sensor even if you use an iO Sense charger.
+Open **Developer tools → Actions → Oral-B Live: Get sessions** and select
+an enabled sensor on the **toothbrush** device, even if you use iO Sense.
 Replace the example entity ID with yours.
+
+```yaml
+action: oralb_live.get_sessions
+data:
+  entity_id: sensor.oral_b_io_brushing_time
+```
+
+This returns up to 30 days of completed sessions, oldest first. History
+builds locally as you use the brush. The action works while the brush
+sleeps and does not import older sessions from Home Assistant Recorder.
+
+<details>
+<summary>Filter by date, read the response and refresh a dashboard</summary>
+
+Add either or both fields under `data` to filter by the session's start
+time. Include a UTC offset or `Z`. The start is inclusive and the end
+exclusive. For example, to read one week, use the following request.
 
 ```yaml
 action: oralb_live.get_sessions
@@ -264,10 +195,8 @@ data:
   end: "2026-12-21T00:00:00+01:00"
 ```
 
-Both times are optional. Supply a UTC offset or `Z`. The start is inclusive
-and the end exclusive. Omit both to read all available sessions from the
-past 30 days. The action returns the oldest first. An empty list means no
-matching sessions are available.
+In this example, the brush reported a 128-second session with a two-minute
+target. If nothing matches, `sessions` is an empty list.
 
 ```json
 {
@@ -283,98 +212,32 @@ matching sessions are available.
 }
 ```
 
-Duration, target routine length and time under high pressure are in seconds.
-An unknown target or pressure time is `null`. A measured zero stays zero.
-The list builds locally from completed sessions after upgrading. A later
-handle read can add a missed session or correct its matching observation
-at the original brushing time. The action makes no Bluetooth requests
-and does not import Recorder history. Removing the brush entry removes
-its local list. Recorder has its own retention settings.
+Duration, target routine length and time under high pressure are in
+seconds. A value of `null` means unknown. A measured zero stays zero.
 
-Each brush has a **Session history** diagnostic sensor (translation key
-`session_history`). Its value is the number of sessions returned without date
-filters. Watch its `updated_at` attribute as well as the count. A correction
-can change the start, duration, target or pressure without adding a session.
-The attribute is a UTC timestamp, initially `null` for a new, empty history.
-It is excluded from Recorder. The count follows your Recorder settings.
-The sensor stays available while the brush sleeps and exposes no session list.
+For automatic refresh, watch both the **Session history** sensor's count
+and its `updated_at` attribute. A corrected duration changes the timestamp
+even when the count stays the same. Removing the brush integration entry
+deletes its local history. Recorder has separate retention settings.
+
+</details>
 
 ### Restored readings and session history
 
-After a Home Assistant restart or integration reload, **Battery time remaining**,
-**Pacer sector count**, **Target duration**, and the last usable **Mode** can
-restore a saved value. Each restored reading stays assumed until the brush
-confirms or explicitly clears it. For example, a battery percentage update
-leaves the runtime estimate assumed. A fresh pacer sector count can confirm or
-replace a saved count. If it disagrees with the number of sectors in the saved
-schedule, **Target duration** waits for a new schedule. Live values such as
-toothbrush state, brushing time, pressure, and pacer progress use Bluetooth data.
-The previous session's smiley is available in **Last session** under `display_face`.
-The same entity restores timestamped battery diagnostics from supported brushes.
-See [Last session battery attributes](#last-session-battery-attributes) for the attribute names and units.
+After a restart, **Battery time remaining**, **Pacer sector count**,
+**Target duration** and **Mode** can show saved values. Each stays assumed
+until the brush confirms or clears it. For example, a fresh battery
+percentage alone cannot confirm the remaining runtime.
 
-Automations can still read an assumed value. When a fresh reading matters,
-check `assumed_state` as well as the sensor value. An installation without a
-usable saved value needs a brush reading first. No additional Bluetooth
-connection is started for restoration.
-[Issue #63](https://github.com/thomasgregg/oralb-ha/issues/63)
+**Last session** normally updates 20 seconds after you stop. This lets
+a short pause and restart count as one session if the timer continues.
+A later handle report can correct the same entry. In charger/app-compatible
+mode, a supported brush can also supply its most recent missed session
+before another one overwrites it.
 
-The integration reconstructs completed sessions from the live or passive
-stream. A 20-second pause window lets a continuing brush timer keep one
-logical session. A confirmed timer reset starts a separate session. If the
-motor resumes just before the deadline, history can wait for the remaining
-timer replies from up to three early reads. Live updates continue throughout.
-In direct mode and with passive advertisements, the first stop can appear
-in Last session at 20 seconds. If the motor restarted inside the window,
-advancing timer readings can still link the fragments and update that same
-session after the final stop. With too few readings, a continuation can
-still appear as two sessions.
-
-With an iO Sense charger, the live timer estimates progress between brush
-readings. If the brush timer is advancing but up to two seconds behind the
-display, the display waits for it to catch up. If the brush repeats the
-same positive reading after two seconds or more, the display returns to
-that value and waits for the brush timer to move again.
-
-If a motor status check times out, the display can count up to five seconds
-past the last timer reading. It keeps any higher value already displayed
-until the brush reports its time. If that reading shows the timer has fallen
-behind by more than normal Bluetooth jitter, the display corrects immediately
-and waits for timer progress or confirmation that the motor is running.
-A missed timer reading alone leaves the display counting normally.
-
-When a status check confirms a stop, the final estimate uses the time
-the check began. This keeps Bluetooth reply latency from adding a second
-at stop. Any ticks already displayed during the wait stay visible until
-the brush supplies a new reading or resets.
-
-Last session uses confirmed readings. After the 20-second pause window,
-the first matching handle summary can add up to five seconds to the same
-session if it arrives within 40 seconds of the stop. The original start
-and count stay the same. A saved record from the handle still takes
-precedence. This check uses existing Bluetooth advertisements.
-
-Reloading the integration while the brush is stopped preserves a completed
-session even during the pause window. After a lost direct connection, the
-last motor observation can close a session if the brush goes unavailable.
-A timer reset followed by progress after a gap also identifies a new run.
-
-Sessions today uses the Home Assistant local date of the start and resets
-at local midnight. If a matching retained record moves that start across
-midnight, the count is corrected for the current day.
-
-In [v0.7.44b1](releases/v0.7.44b1.md), when HA misses a passive stop, it can
-end a confirmed session at the last observed brushing sample. A near-zero timer
-followed by forward progress after a gap can identify a new session even if the
-brush never reported a quiet state. For sessions observed in `selection_menu`,
-sector samples count once timer movement confirms brushing.
-
-On supported protocols the brush keeps one saved session. In
-charger/app-compatible mode, the integration can retrieve it through the iO Sense or
-during a brief read when no charger is matched. A matching record refines
-the local summary without counting it twice. **Last session** then shows
-`source: retained_session`. The brush can overwrite an unread record when
-another session finishes.
+**Sessions today** counts sessions by their start time in Home Assistant's
+local time zone and resets at midnight. See [how sessions are matched](docs/protocol.md#session-reconciliation)
+and [what survives a reload](docs/protocol.md#what-survives-a-reload).
 
 ## Entities
 
@@ -383,7 +246,7 @@ another session finishes.
 | Entity | Description |
 | --- | --- |
 | Toothbrush state | `idle`, `running`, `charging`, `selection_menu`, summaries and diagnostic states |
-| Time | Current brushing duration; locally advanced between charger timer anchors |
+| Time | Elapsed brushing time. With iO Sense, the display advances between brush readings. |
 | Pressure | `low`, `normal` or `high` while actively brushing and `unknown` otherwise; direct and charger-forwarded reads also expose raw force as an attribute when available |
 | Drive diagnostics | Brush-head oscillation angle in degrees and a raw unitless drive-target word from direct or charger-forwarded pressure samples; useful for observing mode waveforms and pressure reduction and disabled by default |
 | Mode | Daily clean, sensitive, gum care, whiten, intense, super sensitive, tongue clean, Smart Adapt, gentle white and supported unknown values |
@@ -399,11 +262,12 @@ another session finishes.
 | Last session | Start time of the latest completed session, its recorded details, and the most recent supported battery diagnostics |
 | Last session duration | Duration of the latest session |
 | Sessions today | Daily session counter, retained across restarts |
-| Session history | Stored sessions in the past 30 days and the last change time in `updated_at` |
+| Session history | Count of sessions in the past 30 days, with the last change time in `updated_at`. Use [Get sessions](#get-completed-sessions) for the list. |
 
-The **Pacer sector** entity is the brush's configured timed prompt, not a
-measurement of the brush's physical position. It changes when the pacer
-advances, so a short session can remain on a single sector.
+**Pacer sector** follows the brush's timed prompts. A short session can
+stay on a single sector regardless of where you move the brush. Physical
+[mouth-position tracking](docs/protocol.md#motion-data-and-mouth-position-inference)
+is still experimental and has no Home Assistant entity.
 
 The **Pacer sector timer** counts elapsed seconds within that pacer sector. In
 charger/app-compatible mode both pacer entities advance locally at 1 Hz from
@@ -423,24 +287,12 @@ newer face values supported by the firmware. Its `smiley_raw` and `source`
 attributes distinguish the wire value and transport; the Last session entity
 records `display_face_source` alongside a captured `display_face`.
 
-The entities used by Toothbrush Card deliberately retain the same meanings as
-Home Assistant's built-in Oral-B integration. In particular, the `sector`
-translation key always carries the brush's sequential timed pacer. Physical
-mouth-position inference is research-only, is not exposed as a Home Assistant
-entity and never replaces the card-facing pacer value. The protocol findings
-and limitations are documented in the
-[protocol reference](docs/protocol.md#motion-data-and-mouth-position-inference).
-
-Advanced battery, brush-head and pacer diagnostics are populated only after a
-successful brush read. They remain `unknown` until the charger or direct brush
-connection has returned the corresponding characteristic; Oral-B Live does not
-invent placeholder values for unsupported or not-yet-read fields.
-
-In charger-priority mode without a matched charger, a recent idle, charging or
-post-brushing summary advertisement can trigger a brief battery read. Battery
-refresh does not wait for the retained session result to settle. Connection
-attempts remain at least 60 seconds apart, and retries require recent quiet
-Bluetooth observations. A matched charger supplies battery through its bridge.
+Battery, brush-head and pacer diagnostics depend on the readings your
+handle supports. A sensor can stay `unknown` until the first successful
+read. In **Charger/app compatible** mode without a matched charger,
+Oral-B Live can read the battery while the handle is idle, charging or
+showing a summary. These connection attempts are at least 60 seconds
+apart. A matched iO Sense supplies battery readings through the charger.
 
 The battery entity's `last_read` attribute represents the current sample time,
 or the estimated session-end time when a retained result supplies the value.
@@ -487,41 +339,16 @@ The **Last session** attributes can include:
 - average and maximum pressure in millinewtons;
 - battery percentage at the end of the session.
 
-During brushing, Oral-B Live tracks mode and pressure locally. **Last session**
-normally updates after the 20-second pause window. In charger/app-compatible
-mode, a matching saved record (`FF29`) can refine the mode, duration, pressure
-totals, event counts and ending battery without creating a second session. The
-captured display face remains attached to that session because `FF29` does not
-contain it. Direct connections also make a few short FF0A reads immediately
-after the session because optional notifications can be missed; the connection
-is retained throughout. In [v0.7.44b1](releases/v0.7.44b1.md), a quiet-state
-advertisement can replace a provisional face seen just before the stop for the
-same session. Raw `standard` is the lowest valid result face. If
-the handle supplies only `off` or no usable face, `display_face` remains `null`
-so the previous result stays with its original session. In charger/app-compatible
-mode without a matched charger, a brief connection reads battery first and
-tries to capture the face before the retained record is ready. Capture remains best effort
-when the connection opportunity is missed or the handle supplies no result.
-Once an FF0A-not-found error is corroborated by a usable service table,
-unnecessary retries stop for that client/table. Reconnects and service changes
-allow a fresh capability check. Battery and retained-session reads continue
-independently.
+Use **Last session** for a completed result, even if the live **Smiley**
+has already switched to `off`. The `display_face` attribute stays `null`
+when the handle supplies no result. Each face belongs to one session.
 
-If Home Assistant first sees a running brush partway through a session, its
-advertised timer is used to estimate the original start. When iO Sense
-joins a run already in progress, its first valid brush timer also dates the
-start, accounting for time spent waiting for that reading. Retained recovery
-needs a usable brush clock to date an unfamiliar record. Until then, the
-observed session and count are preserved and recovery can retry; fresh battery
-reads still update independently. Recent recovered record identities survive
-integration reloads so an older replay does not count as another brushing.
-
-`FF29` is selected through an exact protocol-version decoder registry. The
-verified protocol-7/8 layout remains in use there, with protocol 9 retaining
-its existing compatibility. Protocol 6 uses the local session summary while
-its retained layout is being mapped. In [v0.7.44b1](releases/v0.7.44b1.md), an
-incomplete `FF29`/`FF22` capture can retry during a later quiet connection
-window. Fresh `FF05` battery data updates independently.
+If Home Assistant first sees a brush partway through a session, Oral-B
+Live estimates the start from the brush timer. A saved record from the
+handle can refine the start, duration, mode, pressure and ending battery.
+A delayed record for an older session can update [session history](#get-completed-sessions)
+without replacing the latest result. See [delayed session details](#session-details-update-later)
+and [battery attributes](#last-session-battery-attributes).
 
 #### Last session battery attributes
 
@@ -604,8 +431,10 @@ when you upgrade Home Assistant. [Marketplace documentation](https://www.home-as
 
 ### Manual
 
-Copy `custom_components/oralb_live` into
-`config/custom_components/oralb_live` and restart Home Assistant.
+Download [oralb_live.zip](https://github.com/thomasgregg/oralb-ha/releases/latest/download/oralb_live.zip)
+from the latest stable release. Extract its contents into
+`config/custom_components/oralb_live/` so that `manifest.json` is directly
+inside that folder. Restart Home Assistant.
 
 ## Configuration
 
@@ -629,8 +458,19 @@ Bluetooth adapter or proxy.
   <sub>Live brushing progress and session recap in Toothbrush Card</sub>
 </p>
 
-The main entities follow the structure expected by
-[Toothbrush Card](https://github.com/mtheli/toothbrush-card):
+[Toothbrush Card](https://github.com/mtheli/toothbrush-card) supports Oral-B
+Live directly from version 0.28.0. Select your toothbrush in the visual
+editor or replace the device ID in this YAML example.
+
+```yaml
+type: custom:toothbrush-card
+device_id: <your Oral-B Live device id>
+show_subtitle: true
+show_header: false
+```
+
+<details>
+<summary>How the card finds Oral-B Live entities</summary>
 
 | Card reading | Oral-B Live contract |
 | --- | --- |
@@ -648,22 +488,17 @@ The main entities follow the structure expected by
 | Completion verdict | `smiley` translation key and the retained session's `display_face` attribute |
 | Handle-color accent | `ring_color` translation key containing the brush's raw `#RRGGBB` LED drive levels |
 
-Toothbrush Card 0.28.0 and newer support Oral-B Live directly, including device
-selection in the visual editor. The equivalent YAML configuration is:
+The card identifies the `oralb_live` integration through the
+`toothbrush_state` translation key. Card versions that read stored sessions
+can use [Get sessions](#get-completed-sessions) and watch `session_history`
+for changes to the count or `updated_at`.
 
-```yaml
-type: custom:toothbrush-card
-device_id: <your Oral-B Live device id>
-show_subtitle: true
-show_header: false
-```
+</details>
 
-The card recognizes the `oralb_live` domain through the `toothbrush_state`
-translation key. Oral-B Live intentionally presents the same sequential pacer
-semantics as the built-in Oral-B integration. The live highlight follows the
-handle's timed pacer. For example, an iO9 pacing four 30-second intervals
-reports sectors 1–4, even if you brush six areas or select a six-zone card
-layout. Leave the card's sector count on **Auto** to follow the reported count,
+The live highlight follows the handle's timed pacer. For example, an iO9
+pacing four 30-second intervals reports sectors 1–4, even if you brush
+six areas or select a six-zone card layout.
+Leave the card's sector count on **Auto** to follow the reported count,
 or select **4** for a confirmed four-step routine. The card's completed view
 can fill all drawn zones based on brushing duration.
 
@@ -671,7 +506,6 @@ If the live highlight stalls, check **Pacer sector** and its `sector_raw`
 attribute, **Pacer sector count** and its `sector_times_seconds` attribute,
 and the toothbrush state's `data_source` while the motor is running. Include
 the card version and sector-count setting when reporting a mismatch.
-[Issue #61](https://github.com/thomasgregg/oralb-ha/issues/61)
 
 **Show the brush-head countdown**
 
@@ -698,7 +532,12 @@ calculating a wear percentage. If a counter is missing, check that the handle
 has reported a value and that its refill reminder is active. The card hides
 unknown or unavailable readings and counters with `refill_state: off`.
 
-A simple session log:
+**Show recent sessions with built-in cards**
+
+Replace the example entity IDs with your brush's IDs. The history graph
+uses Home Assistant Recorder, so its coverage depends on your Recorder
+settings. [Get sessions](#get-completed-sessions) reads the separate list
+stored by Oral-B Live.
 
 ```yaml
 type: grid
@@ -734,7 +573,7 @@ run only on that release.
 ### Bluetooth requirements
 
 - For advertisement-based updates, a Home Assistant Bluetooth scanner in range
-  of the brush. Advertisement-only scanners work from v0.7.43 onward.
+  of the brush. An advertisement-only scanner is sufficient.
 - For direct live data or brief battery and retained-session reads, a
   connection-capable Bluetooth adapter or proxy in range of the brush.
 - For charger-bridge data, an iO Sense charger and a connection-capable
@@ -833,26 +672,22 @@ kept there rather than duplicated in this user guide.
 - Connecting to the charger uses its BLE peripheral connection. If the phone
   app is changing charger settings at the same moment, one client may need to
   retry; the integration disconnects from an idle charger to minimise this.
-- Hardware evidence spans protocols 6, 7 and 8, with different feature coverage;
-  protocol 9 retains decoder compatibility. See the
-  [compatibility table](#protocol-and-hardware-compatibility) before assuming
-  that a feature is available on a particular model. Unsupported characteristics
-  remain unknown rather than being guessed.
+- Feature coverage varies across protocols 6–9, even within a model series.
+  Check the [compatibility table](#protocol-and-hardware-compatibility)
+  if a reading stays unknown.
 
 ## Troubleshooting
 
 ### Charger is not discovered
 
-`charger_address: null` does not by itself mean that the charger is
-unsupported or that Home Assistant received no advertisement. Oral-B Live sets
-the address only after it receives a matching advertisement, finds a
-connectable route, establishes GATT, reads the paired-brush identity and
-verifies that the charger belongs to the configured brush.
+Check that **Charger/app compatible** is selected, the iO Sense is powered
+and a Bluetooth adapter or proxy can make active connections nearby. For
+ESPHome, check `bluetooth_proxy.active: true`. Close the Oral-B app and
+wake the brush once.
 
-First confirm that the entry uses **Charger/app compatible**, the iO Sense is
-powered, the Oral-B phone app is closed and at least one ESPHome proxy has
-`bluetooth_proxy.active: true`. Wake the brush once so the charger advertises
-its paired and charging state.
+A charger can appear in the Bluetooth monitor before Oral-B Live knows
+which brush it belongs to. The `charger_address` attribute stays `null`
+until the integration connects and verifies the pairing.
 
 #### Test proxy coverage
 
@@ -870,14 +705,14 @@ its paired and charging state.
    `a0f03e00-5047-4d53-8208-4f72616c2d42`. Note the receiving scanner and RSSI.
 4. If the charger appears, open **Settings → Devices & services →
    Integrations**, find **Oral-B Live**, select **Reload** from its three-dot
-   menu and check again after approximately one minute. Starting with v0.7.44,
-   the charger identification queue can retry an unchanged advertisement.
+   menu and check again after about one minute. Oral-B Live automatically
+   retries identification even when the advertisement stays the same.
    Wake the brush if the charger itself is absent from the scanner history.
 5. Open **Developer tools → States**, select the main toothbrush state entity
    and inspect its `charger_address` attribute.
 
 If the address populates only with the proxy nearby, improve permanent proxy
-placement or antenna coverage. Starting with v0.7.44, repeated failures can
+placement or antenna coverage. Repeated failures can
 increase the retry delay to five minutes for that charger. If the address is
 still `null` after that interval while a connectable proxy can see the charger,
 collect the Advertisement Monitor scanner/RSSI details and an iO Sense
@@ -885,38 +720,21 @@ diagnostic report.
 
 ### iO Sense diagnostic probe
 
-If those checks do not find a powered iO Sense, `tools/iosense_probe.py` can
-find a likely charger with a computer's local Bluetooth adapter, capture its
-complete advertisement, enumerate its GATT layout and request a small identity
-snapshot using GET operations only. It is intended for unsupported-device and
-discovery reports, including possible newer charger hardware revisions.
-
-The tool runs independently of Home Assistant and does not use ESPHome or
-Shelly Bluetooth proxies. It never sends POST/SET commands. A scan-only mode is
-available when no connection or GATT write should occur. Download the standalone
-script from the repository using the commands in the guide below. The
-`oralb_live.zip` release asset contains the integration. The tool's separate
-`--brush-pacer` mode captures raw FF02 plus initial/final FF25/FF26/FF09 reads,
-and one complete stream of FF04/FF07/FF08/FF09 toothbrush notifications for
-sector-count diagnostics.
-
-See the [complete diagnostic-probe guide](tools/README.md#io-sense-diagnostic-probe)
-for prerequisites, virtual-environment setup, safety details, commands, report
-contents, troubleshooting and how to attach a capture to an issue. For a
-sector-count investigation, follow the dedicated
+If the charger is still missing, follow the [diagnostic probe guide](tools/README.md#io-sense-diagnostic-probe).
+The probe uses a computer's local Bluetooth adapter. It runs separately
+from Home Assistant and is available from the repository, outside the
+integration ZIP. Use scan-only mode to check advertisements without
+connecting. For sector-count issues, follow the
 [toothbrush pacer capture instructions](tools/README.md#toothbrush-pacer-capture).
 
 ### Live values freeze after setup with a passive scanner
 
-Update to [v0.7.43 or later](releases/v0.7.43.md) and restart Home Assistant.
-Older versions could show a cached brush state and time at setup, then freeze
-when only an advertisement-only scanner heard the brush. In the
-[Bluetooth Advertisement Monitor](https://my.home-assistant.io/redirect/bluetooth_advertisement_monitor),
+Open the [Bluetooth Advertisement Monitor](https://my.home-assistant.io/redirect/bluetooth_advertisement_monitor),
 look for changing advertisements from the brush while brushing. Then check
 the toothbrush state entity for `data_source: advertisement` and verify that
 time, sector and pressure follow the brush's broadcasts. If values still
 freeze, include your Oral-B Live version, Home Assistant version and receiving
-scanner in the issue report. [Issue #53](https://github.com/thomasgregg/oralb-ha/issues/53)
+scanner in the issue report.
 
 `data_source: advertisement` is expected when the integration is reading the
 brush's broadcasts. Direct battery and retained-session reads require a
@@ -925,50 +743,42 @@ charger.
 
 ### Charger display or phone app cannot use the brush
 
-The entry is using **Home Assistant direct**. Select **Charger/app compatible**
-to leave the brush connection with the charger/app.
+Check whether **Home Assistant direct** is selected. If so, switch to
+**Charger/app compatible** to free the handle's Bluetooth connection.
 
 ### Session details update later
 
-Allow the pause window to finish before checking **Last session**. Direct
+Wait about 20 seconds after stopping before checking **Last session**. Direct
 mode and protocol 6 use the local summary. In charger/app-compatible mode
 on supported protocols, the brush's saved record can refine that summary
 later. Recovery may wait for a usable brush clock. Fresh battery readings
 can still update while recovery is pending.
 
-For a protocol-6 report on v0.7.44 or later, collect an `FF29`/`FF22` baseline before
+For a protocol-6 report, collect an `FF29`/`FF22` baseline before
 brushing and another pair after one known session. Use a quiet connection window
 such as charging. The [protocol-6 capture guide](docs/protocol.md#protocol-6-captures)
 explains the debug flags and the measurements to record from the handle.
 
 ### Smiley or Last session display face is missing
 
-Some handles do not expose `FF0A`; others return `off` or provide no result in
-the available capture window. An unavailable face stays `null` and does not
-inherit a previous session's result. On v0.7.42 or later, confirmed missing
-FF0A stops repeated direct brush reads for that client/service table, in both
-live and quiet post-session capture. Generic read errors and timeouts still
-retry briefly. This behavior does not disable battery or
-retained-session recovery and does not require a model-specific setting.
+Check `display_face` on **Last session** after the pause window. A live
+**Smiley** of `off` is normal once the handle finishes its animation.
+Some handles lack the direct face reading (`FF0A`) or send no result
+while connected. Oral-B Live can still use a face from a broadcast.
+If neither provides one, the result stays `null`. Battery and session
+recovery work independently.
 
 ### Charger reads stall or connections repeatedly drop
 
-Use v0.7.42 or later to include the charger request and Bluetooth cleanup fixes.
-Each charger request has one 1.5-second budget for its writes and response once
-it acquires the shared request lock. A timeout releases the lock so queued
-reads can proceed; it is not a deadline for an entire brushing session or for
-time spent waiting in the queue.
+Check [proxy coverage](#test-proxy-coverage) and confirm that the adapter
+can make active connections. If the problem persists, enable debug logging
+for Oral-B Live before picking up the brush. Reproduce the issue, then
+disable logging and save the log.
 
-Brush and charger clients are cleaned up even after a remote disconnect, and
-reconnection waits for pending cleanup. These fixes do not establish that every
-missed session or disconnect has the same cause. If problems continue, include
-the installed version, connection mode, adapter/proxy setup and an Oral-B Live
-debug log covering the failure. For an iO Sense timing or mode issue,
-enable debug logging for Oral-B Live before pickup. Include the time and
-time zone, observed mode, expected routine and the short log surrounding
-the event. Redact Bluetooth addresses and any personal details before
-posting. Oral-B Live logs bridge status and selected timer, mode and pacer
-samples at debug level.
+Include the integration version, connection mode, adapter or proxy model,
+local time and time zone. For timer or mode issues, include what the
+handle showed and the expected routine. Share only the log lines around
+the failure and redact Bluetooth addresses and personal details.
 
 ### Entities remain unavailable
 
