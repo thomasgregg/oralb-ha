@@ -61,11 +61,24 @@ counts replacing cached or older hints, a missed sector transition, quiet
 frames, missing and inconsistent counts, and precedence for FF26 and FF09.
 Bluetooth transport is simulated.
 
+## Completed sessions and dashboard refresh
+
+```bash
+.venv-test/bin/python -m pytest tests/test_session_history.py -q
+```
+
+These tests exercise [Get sessions](../README.md#get-completed-sessions)
+with real Home Assistant service registration and local storage. They cover
+an older observation corrected after reload, replay protection, unavailable
+pressure data, date filters across the repeated autumn hour, and expiry.
+Check that a corrected duration changes `updated_at` even if the session
+count stays the same. Replaying identical public data must leave it unchanged.
+
 ## Charger transaction deadlines
 
-`test_charger_request_deadlines.py` covers the v0.7.40 fix with 19 cases,
-including stalled writes, a shared write/response budget, queued post-session
-reads, cancellation, response cleanup and late unrelated responses. The
+`test_charger_request_deadlines.py` covers stalled writes, a shared
+write/response budget, queued post-session reads, cancellation, response
+cleanup and late unrelated responses. The
 1.5-second transaction budget starts after acquiring the shared request lock.
 
 ```bash
@@ -299,7 +312,7 @@ virtual clock and simulated Bluetooth replies.
   After a status timeout, check for a single 22 → 20 correction. After a
   missed timer read alone, verify continuous counting through the 13.638s
   gap. Check recovery on timer progress, a running reply and a new session.
-- Replay the Beta 5 Tongue Clean stops. Check the live peaks of 19 and
+- Replay the two recorded Tongue Clean stops. Check the live peaks of 19 and
   25 seconds, then verify the handle summaries update the same history
   rows from 19 to 20 and 24 to 25. Simulate idle and charging replies
   at three latencies, including a display tick during the request.
