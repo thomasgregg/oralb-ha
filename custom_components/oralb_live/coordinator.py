@@ -67,6 +67,8 @@ from .const import (
     CHAR_STATE,
     CHAR_STATUS_BLOB,
     CONNECT_RETRIES,
+    CHARGER_BRIDGE_INTERVAL_SECONDS,
+    CHARGER_BRUSH_STATUS_EVERY_TICKS,
     CHARGER_CONTINUATION_TIMER_ATTEMPTS,
     CONNECTION_MODE_CHARGER,
     CONNECTION_MODE_LIVE,
@@ -406,6 +408,7 @@ class OralBLiveCoordinator:
         self._last_protocol6_session_record: bytes | None = None
         self._charger_timer_anchor: tuple[int, float] | None = None
         self._charger_timer_stalled = False
+        self._charger_estimate_limit: int | None = None
         self._bridge_join: tuple[datetime, float] | None = None
         self._charger_tick_task: asyncio.Task | None = None
         self._pacer_anchor: tuple[int, int, int] | None = None
@@ -1338,6 +1341,7 @@ class OralBLiveCoordinator:
             self._pacer_anchor = None
         self._charger_timer_anchor = (seconds, now)
         self._charger_timer_stalled = False
+        self._charger_estimate_limit = None
         self._apply_state(RUNNING_STATE, confirm_session=confirmed)
         # Without a known start this may be a late join. Accept its first
         # native timer immediately, even when already minutes into the run.
@@ -1588,11 +1592,31 @@ class OralBLiveCoordinator:
             self._reset_session_sync_retry()
             self._push()
 
+    def _charger_status_polled(self, *, running: bool) -> None:
+        """Limit estimates after a missed poll without inferring a motor stop."""
+        if running:
+            self._charger_estimate_limit = None
+        elif self._charger_estimate_limit is None and self._charger_timer_anchor:
+            # Allow one normal status interval from the latest timer reading.
+            # Further missed polls cannot extend this allowance.
+            interval = CHARGER_BRUSH_STATUS_EVERY_TICKS * CHARGER_BRIDGE_INTERVAL_SECONDS
+            self._charger_estimate_limit = self._charger_timer_anchor[0] + int(interval)
+
     def _set_charger_timer(
         self, seconds: int, now: float, previous: tuple[int, float] | None
     ) -> None:
         """Rebase on every accepted FF08, keeping display ticks out of history."""
         displayed = self.data.get("time") or 0
+        # After a missed status, a timer that advanced much less than wall
+        # time may already be final. Correct once and wait for progress or run.
+        late_correction = (
+            self._charger_estimate_limit is not None
+            and previous is not None and 0 < previous[0] < seconds < displayed
+            and now - previous[1] - (seconds - previous[0]) > _BRIDGE_DISPLAY_JITTER_SECONDS
+        )
+        # A quick duplicate cannot lift a limit on its own.
+        if previous is None or seconds != previous[0]:
+            self._charger_estimate_limit = seconds if late_correction else None
         # A repeat after several ticks can be the final value before the
         # motor status poll. Correct it once and wait for native progress.
         self._charger_timer_stalled = (
@@ -1606,7 +1630,7 @@ class OralBLiveCoordinator:
         # With actual forward progress, let the clock catch up to a small
         # display lead. Never mask a native rollback or a session boundary.
         hold_display = (
-            previous is not None and 0 < previous[0] < seconds
+            not late_correction and previous is not None and 0 < previous[0] < seconds
             and 0 < displayed - seconds <= _BRIDGE_DISPLAY_JITTER_SECONDS
         )
         if previous is not None and previous[0] <= seconds < displayed:
@@ -1614,7 +1638,7 @@ class OralBLiveCoordinator:
                 "%s: bridge display %ss, native timer %ss after %.3fs, "
                 "holding display %s, estimates paused %s",
                 self.name, displayed, seconds, now - previous[1],
-                hold_display, self._charger_timer_stalled,
+                hold_display, self._charger_timer_stalled or late_correction,
             )
         self.data["time"] = displayed if hold_display else seconds
         self._update_pacer_progress()
@@ -1628,6 +1652,8 @@ class OralBLiveCoordinator:
             return
         anchor, observed = self._charger_timer_anchor
         estimated = anchor + int(time.monotonic() - observed)
+        if self._charger_estimate_limit is not None:
+            estimated = min(estimated, self._charger_estimate_limit)
         if estimated > (self.data.get("time") or 0):
             self.data["time"] = estimated
         self._update_pacer_progress()
