@@ -15,5 +15,3 @@ get_sessions:
       example: "2026-12-21T00:00:00+01:00"
       selector:
         text:
-  response:
-    optional: false
