@@ -251,6 +251,47 @@ value until the brush confirms the timer. A genuine restart can correct it
 downward.
 [Issue #70](https://github.com/thomasgregg/oralb-ha/issues/70)
 
+### Get completed sessions
+
+Use **Developer tools → Actions → Oral-B Live: Get sessions** with any enabled
+sensor on the brush. Pick a brush sensor even if you use an iO Sense charger.
+Replace the example entity ID with yours.
+
+```yaml
+action: oralb_live.get_sessions
+data:
+  entity_id: sensor.oral_b_io_brushing_time
+  start: "2026-12-14T00:00:00+01:00"
+  end: "2026-12-21T00:00:00+01:00"
+```
+
+Both times are optional. Supply a UTC offset or `Z`. The start is inclusive
+and the end exclusive. Omit both to read all available sessions from the
+past 30 days. The action returns the oldest first. An empty list means no
+matching sessions are available.
+
+```json
+{
+  "status": "ok",
+  "sessions": [
+    {
+      "started_at": "2026-12-20T06:12:00+00:00",
+      "duration": 128,
+      "routine_length": 120,
+      "pressure_seconds": null
+    }
+  ]
+}
+```
+
+Duration, target routine length and time under high pressure are in seconds.
+An unknown target or pressure time is `null`. A measured zero stays zero.
+The list builds locally from completed sessions after upgrading. A later
+handle read can add a missed session or correct its matching observation
+at the original brushing time. The action makes no Bluetooth requests
+and does not import Recorder history. Removing the brush entry removes
+its local list. Recorder has its own retention settings.
+
 ### Restored readings and session history
 
 After a Home Assistant restart or integration reload, **Battery time remaining**,

@@ -31,5 +31,25 @@
         "live": "Home Assistant direct — uses the brush connection for the fastest notifications; the iO Sense display and phone app cannot use the brush simultaneously"
       }
     }
+  },
+  "services": {
+    "get_sessions": {
+      "name": "Get sessions",
+      "description": "Returns completed sessions for one brush from the past 30 days, oldest first.",
+      "fields": {
+        "entity_id": {
+          "name": "Brush sensor",
+          "description": "Choose a sensor on the brush, excluding iO Sense charger sensors."
+        },
+        "start": {
+          "name": "Start",
+          "description": "Include sessions starting at or after this ISO 8601 time with a UTC offset."
+        },
+        "end": {
+          "name": "End",
+          "description": "Include sessions starting before this ISO 8601 time with a UTC offset."
+        }
+      }
+    }
   }
 }

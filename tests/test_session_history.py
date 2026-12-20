@@ -1,0 +1,192 @@
+"""Contract tests for the card action, storage and FF29 reconciliation."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
+import voluptuous as vol
+from homeassistant.core import Context
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+
+from custom_components.oralb_live import async_remove_entry, async_setup
+from custom_components.oralb_live.const import DOMAIN
+from custom_components.oralb_live.history import SessionHistory
+from tests.test_sensor_restart import _brush as handle, _home, OTHER_ADDRESS
+from tests.test_session_reconciliation import (
+    _brush, _complete, _native_time, _record, _recover, _reload, _two_sessions,
+)
+
+NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
+
+
+def test_retention_sorting_nulls_and_corrupt_storage():
+    history = SessionHistory()
+    oldest = NOW - timedelta(days=30)
+    history.put(NOW, NOW, 28, 30, 0)
+    history.put(NOW, oldest, 22, None, None)
+    history.put(NOW, oldest - timedelta(microseconds=1), 20, 30, 1)
+    history.put(NOW, NOW - timedelta(minutes=5), 26, 0, float("nan"))
+    raw = history.dump()
+    restored = SessionHistory()
+    restored.restore(None, NOW)
+    restored.restore(raw + [
+        None, {}, dict(raw[0], duration=True), dict(raw[0], duration=0),
+        dict(raw[0], started_at="2026-12-19"), dict(raw[0], key=[1, 2, 8]),
+        dict(raw[0], started_at="0001-01-01T00:00:00+02:00"),
+        dict(raw[0], started_at="2030-01-01T00:00:00Z"),
+    ], NOW)
+    rows = restored.sessions(NOW, None, None)
+    assert [r["duration"] for r in rows] == [22, 26, 28]
+    assert [r["pressure_seconds"] for r in rows] == [None, None, 0]
+    assert [r["routine_length"] for r in rows] == [None, None, 30]
+    assert restored.prune(NOW + timedelta(seconds=1))
+    assert len(restored.dump()) == 2
+
+
+def test_recover_after_reload_corrects_only_matching_older_observation():
+    async def exercise():
+        async with _brush() as h:
+            await h.c.async_load_session_records()
+            first, second = await _two_sessions(h)
+            assert len(h.c.history.rows) == 2
+            assert h.c.history.rows[0].pressure_seconds == 0
+            await _reload(h)
+            await h.c.async_load_session_records()
+            assert len(h.c.history.rows) == 2
+            corrected = first - timedelta(seconds=3)
+            await _recover(h, _record(corrected, 142))
+            for duration in (142, 146):
+                assert await h.c._async_apply_session_record(
+                    _record(corrected, duration),
+                    _native_time(h.clock.utcnow()).to_bytes(4, "little"),
+                ) == "duplicate"
+            rows = h.c.history.sessions(h.clock.utcnow(), None, None)
+            assert rows == [
+                dict(started_at=corrected.isoformat(), duration=146,
+                     routine_length=120, pressure_seconds=10.0),
+                dict(started_at=second.isoformat(), duration=139,
+                     routine_length=None, pressure_seconds=0),
+            ]
+            assert h.c.data["last_session_start"] == second
+            assert h.c.data["sessions_today"] == 2
+    asyncio.run(exercise())
+
+
+def test_clock_required_for_unseen_session_and_no_overlap_guess():
+    async def exercise():
+        async with _brush() as h:
+            await h.c.async_load_session_records()
+            observed = await _complete(h, duration=29)
+            earlier = observed - timedelta(seconds=30)
+            raw = _record(earlier, 30)
+            await _recover(h, raw, "missing")
+            assert len(h.c.history.rows) == 1
+            await _recover(h, raw)
+            assert [r["duration"] for r in h.c.history.sessions(h.clock.utcnow(), None, None)] == [30, 29]
+            assert h.c.data["sessions_today"] == 2
+    asyncio.run(exercise())
+
+
+def test_actual_store_and_home_assistant_action(tmp_path):
+    async def exercise():
+        hass = await _home(tmp_path)
+        await async_setup(hass, {})
+        registry = er.async_get(hass)
+        brush = handle(hass)
+        other = handle(hass, address=OTHER_ADDRESS)
+        entry = SimpleNamespace(entry_id="brush", disabled_by=None, pref_disable_new_entities=False)
+        def register(key, platform=DOMAIN):
+            return registry.async_get_or_create(
+                "sensor", platform, f"{brush.address}-{key}", config_entry=entry,
+                suggested_object_id=f"test_{key}",
+            ).entity_id
+
+        with patch.object(hass.config_entries, "async_get_entry", return_value=entry):
+            battery = register("battery")
+            latest = register("last_session")
+            charger = register("iosense-state")
+            unrelated = register("other", "other")
+        async def call(entity_id=battery, context=None, **data):
+            return await hass.services.async_call(
+                DOMAIN, "get_sessions", {"entity_id": entity_id, **data},
+                blocking=True, return_response=True, context=context,
+            )
+
+        with pytest.raises(ServiceValidationError):
+            await call()
+        hass.data[DOMAIN] = {"brush": brush, "other": other}
+        assert await call() == {"status": "ok", "sessions": []}
+        now = dt_util.utcnow()
+        start = now.replace(microsecond=0) - timedelta(hours=2)
+        await brush._store.async_save({"last_session_ts": 1234})
+        await brush.async_load_session_records()
+        assert brush._last_synced_session_ts == 1234
+        brush.history.put(now, start, 29, 30, None)
+        brush.history.put(now, start + timedelta(hours=1), 30, 30, 0, key=(100, 1, 0))
+        other.history.put(now, start, 99, 120, 0)
+        brush._schedule_history_save()
+        await brush.async_stop()
+        replacement = handle(hass)
+        await replacement.async_load_session_records()
+        hass.data[DOMAIN]["brush"] = replacement
+        assert replacement._last_synced_session_ts == 1234
+        assert await call() == await call(latest)
+        assert len((await call())["sessions"]) == 2
+        offset = start + timedelta(hours=1)
+        assert await call(start=start.isoformat().replace("+00:00", "Z"), end=offset.isoformat()) == {
+            "status": "ok", "sessions": [dict(started_at=start.isoformat(), duration=29,
+                                              routine_length=30, pressure_seconds=None)],
+        }
+        assert (await call(start=offset.isoformat()))["sessions"] == [
+            dict(started_at=offset.isoformat(), duration=30, routine_length=30, pressure_seconds=0)
+        ]
+        for invalid in [charger, unrelated, "sensor.no_such_brush"]:
+            with pytest.raises(ServiceValidationError):
+                await call(invalid)
+        with pytest.raises(ServiceValidationError):
+            await call(start=offset.isoformat(), end=start.isoformat())
+        for invalid in ["bad", "2026-12-01T00:00:00", "2026-12-01", True]:
+            with pytest.raises(vol.Invalid):
+                await call(start=invalid)
+        user = Mock()
+        user.permissions.check_entity.side_effect = lambda entity, policy: entity == battery
+        with patch.object(hass, "auth", SimpleNamespace(async_get_user=AsyncMock(return_value=user)), create=True):
+            with pytest.raises(Unauthorized):
+                await call(context=Context(user_id="restricted"))
+        await async_remove_entry(hass, SimpleNamespace(data={"address": brush.address}))
+        removed = handle(hass)
+        await removed.async_load_session_records()
+        assert removed.history.rows == []
+    asyncio.run(exercise())
+
+def test_repeated_autumn_hour_uses_offset_and_exclusive_end():
+    history = SessionHistory()
+    first = datetime.fromisoformat("2026-10-25T02:15:00+02:00")
+    second = datetime.fromisoformat("2026-10-25T02:15:00+01:00")
+    now = second + timedelta(minutes=5)
+    history.put(now, second, 30, 30, 0)
+    history.put(now, first, 29, None, None)
+    assert [r["duration"] for r in history.sessions(now, first, second)] == [29]
+    assert [r["duration"] for r in history.sessions(now, second, None)] == [30]
+
+
+def test_replay_does_not_count_again_after_identity_queue_wraps():
+    async def exercise():
+        async with _brush() as h:
+            h.c.data["protocol_version"] = 7
+            now = h.clock.utcnow()
+            rtc = _native_time(now).to_bytes(4, "little")
+            for index in range(65):
+                start = now - timedelta(minutes=5 * (65 - index))
+                result = await h.c._async_apply_session_record(_record(start, 30, index), rtc)
+                assert result == "new"
+            assert len(h.c.history.rows) == 65
+            assert len(h.c._session_record_keys) == 64
+            first = _record(now - timedelta(minutes=325), 30, 0)
+            assert await h.c._async_apply_session_record(first, rtc) == "duplicate"
+            assert h.c.data["sessions_today"] == 65
+    asyncio.run(exercise())

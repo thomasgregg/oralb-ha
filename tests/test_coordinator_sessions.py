@@ -657,6 +657,7 @@ class PauseResumeSessionTests(unittest.TestCase):
         self.assertEqual(c.data["last_session_sectors"], 4)
         self.assertEqual(c.data["last_session_high_pressure"], 39)
         self.assertEqual(c.data["last_session_high_pressure_time"], 12.5)
+        self.assertEqual([row.duration for row in c.history.rows], [128])
         self.assertEqual(c.data["last_session_display_face"], "special_6")
         self.assertEqual(c._session_generation, 1)
         self.assertEqual(len(c._pending_passive_sessions), 1)

@@ -1,0 +1,19 @@
+get_sessions:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          filter:
+            - integration: oralb_live
+              domain: sensor
+    start:
+      example: "2026-12-14T00:00:00+01:00"
+      selector:
+        text:
+    end:
+      example: "2026-12-21T00:00:00+01:00"
+      selector:
+        text:
+  response:
+    optional: false
