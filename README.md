@@ -315,12 +315,10 @@ physical SmartRing can temporarily show pressure feedback, such as red for
 high pressure. Those transient indications are represented by the Pressure
 entity and do not change the configured `FF2B` value.
 
-The first three `FF2B` bytes are the raw drive levels for the ring's red,
-green and blue LEDs, not a screen-calibrated RGB colour. The sensor deliberately
-keeps those device bytes as its state so the contract remains exact and stable
-across models. Display consumers may apply a model-appropriate correction once;
-Toothbrush Card 0.33.0 and newer do this for Oral-B entities. The measured
-calibration and current model-scope limitation are documented in the
+The first three `FF2B` bytes set the drive levels for the ring's red, green
+and blue LEDs. The sensor keeps these raw values. Toothbrush Card converts
+them to a screen colour when it uses the ring as its accent. For calibration
+details and model limitations, see the
 [protocol reference](docs/protocol.md#smartring-led-drive-levels).
 
 The **Battery** entity keeps its last valid percentage across Home Assistant
@@ -458,79 +456,63 @@ Bluetooth adapter or proxy.
   <sub>Live brushing progress and session recap in Toothbrush Card</sub>
 </p>
 
-[Toothbrush Card](https://github.com/mtheli/toothbrush-card) supports Oral-B
-Live directly from version 0.28.0. Select your toothbrush in the visual
-editor or replace the device ID in this YAML example.
+[Toothbrush Card](https://github.com/mtheli/toothbrush-card) shows live
+brushing time, pressure and mode, then a recap when you stop. If your handle
+reports a display face, the card can show it in the recap.
+
+1. Open **Settings → Marketplace**, install **Toothbrush Card** and refresh
+   your dashboard.
+2. Edit the dashboard, add **Toothbrush Card** and select the Oral-B Live
+   **toothbrush** device, even when you connect through iO Sense.
+
+If you use YAML, replace the example ID with your toothbrush's device ID.
 
 ```yaml
 type: custom:toothbrush-card
-device_id: <your Oral-B Live device id>
-show_subtitle: true
-show_header: false
+device_id: <your_toothbrush_device_id>
 ```
 
-<details>
-<summary>How the card finds Oral-B Live entities</summary>
+Leave the sector count on **Auto** to follow the handle's timed prompts.
+A four-step routine still has four intervals even if the drawing has six
+zones. If the highlight stalls, check **Pacer sector** and
+**Pacer sector count** while the motor runs.
 
-| Card reading | Oral-B Live contract |
-| --- | --- |
-| State | `toothbrush_state` translation key |
-| Elapsed brushing time | `brushing_time` translation key and duration device class |
-| Mouth graphic | `sector` timed-pacer value |
-| Sector count | `number_of_sectors` translation key |
-| Pressure | `pressure` translation key |
-| Mode | `mode` translation key |
-| Battery | Battery device class |
-| Brush-head days left | `refill_days` → `brush_head` (calendar days) |
-| Brush-head time left | `refill_brushing_time` → `head_time` (hours of active brushing) |
-| Routine target | `routine_length` translation key, reported in seconds |
-| Session recap | `last_session` translation key, with duration in its attributes or through the `last_session_duration` translation key |
-| Completion verdict | `smiley` translation key and the retained session's `display_face` attribute |
-| Handle-color accent | `ring_color` translation key containing the brush's raw `#RRGGBB` LED drive levels |
+**Between sessions**, the card shows the last seven days by default. Tap a
+day to see its sessions, or set `idle_view: today` to show today's sessions
+as rings. If days are missing, check that Home Assistant Recorder tracks
+the toothbrush's **Time** sensor. The card can use that history to rebuild
+sessions.
 
-The card identifies the `oralb_live` integration through the
-`toothbrush_state` translation key. Card versions that read stored sessions
-can use [Get sessions](#get-completed-sessions) and watch `session_history`
-for changes to the count or `updated_at`.
+The card's totals can differ from **Sessions today**. By default, the card
+groups runs up to five minutes apart in the same morning or evening. It
+counts sessions before 03:00 toward the previous evening. Oral-B Live
+starts a new day at midnight.
 
-</details>
-
-The live highlight follows the handle's timed pacer. For example, an iO9
-pacing four 30-second intervals reports sectors 1–4, even if you brush
-six areas or select a six-zone card layout.
-Leave the card's sector count on **Auto** to follow the reported count,
-or select **4** for a confirmed four-step routine. The card's completed view
-can fill all drawn zones based on brushing duration.
-
-If the live highlight stalls, check **Pacer sector** and its `sector_raw`
-attribute, **Pacer sector count** and its `sector_times_seconds` attribute,
-and the toothbrush state's `data_source` while the motor is running. Include
-the card version and sector-count setting when reporting a mismatch.
+See the [card settings](https://github.com/mtheli/toothbrush-card#configuration)
+for layout and history options, or the [entity mapping](docs/protocol.md#toothbrush-card-entity-mapping)
+to check which sensors supply each reading.
 
 **Show the brush-head countdown**
 
-[Toothbrush Card v0.36.0](https://github.com/mtheli/toothbrush-card/releases/tag/v0.36.0)
-and later can show either or both counters. Both diagnostic sensors are disabled
-by default.
+On supported handles you can display days left, brushing hours left or both.
+Both sensors are disabled by default.
 
-1. In Home Assistant, open **Settings → Devices & services → Oral-B Live** and
-   select the **toothbrush** device. The counters belong to the handle, even
-   when you use an iO Sense charger.
-2. Expand the disabled entities and enable **Brush head remaining** for days,
+1. Open **Settings → Devices & services → Oral-B Live** and select the
+   **toothbrush** device.
+2. Expand the disabled entities. Enable **Brush head remaining** for days,
    **Brush head brushing time remaining** for hours, or both.
 3. In the card editor, place the readings in chips or corners. To show both
-   alongside the battery, add this layout to the card configuration above
-   or merge the readings into your existing layout.
+   alongside the battery in YAML, add this to the example above or merge the
+   readings into your existing layout.
 
 ```yaml
 layout:
   chips: [battery, brush_head, head_time]
 ```
 
-The brush reports the time left directly. It supplies no lifetime total for
-calculating a wear percentage. If a counter is missing, check that the handle
-has reported a value and that its refill reminder is active. The card hides
-unknown or unavailable readings and counters with `refill_state: off`.
+If a counter is missing, check that the handle has reported a value and
+that its refill reminder is active. The card hides unknown or unavailable
+readings and counters with `refill_state: off`.
 
 **Show recent sessions with built-in cards**
 
