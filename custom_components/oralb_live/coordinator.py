@@ -1364,12 +1364,14 @@ class OralBLiveCoordinator:
         self._start_charger_ticker()
         self._push()
 
-    def _charger_session_ended(self) -> None:
+    def _charger_session_ended(self, *, sampled_at: float | None = None) -> None:
         """Finish the locally reconstructed charger-bridge session."""
         quiet_state = (
             4 if self.charger and self.charger.data.get("brush_charging") else 2
         )
-        self._advance_charger_timer()
+        # Don't add the wait for a quiet reply to the display. Keep ticks
+        # already shown and use receipt time for the grace and summary windows.
+        self._advance_charger_timer(sampled_at=sampled_at)
         self._cancel_charger_ticker()
         self._apply_state(quiet_state)
         if quiet_state == 2:
@@ -1643,7 +1645,7 @@ class OralBLiveCoordinator:
         self.data["time"] = displayed if hold_display else seconds
         self._update_pacer_progress()
 
-    def _advance_charger_timer(self) -> None:
+    def _advance_charger_timer(self, *, sampled_at: float | None = None) -> None:
         """Advance the display independently of history reconciliation."""
         if (
             not self._session_active or self._charger_timer_anchor is None
@@ -1651,7 +1653,8 @@ class OralBLiveCoordinator:
         ):
             return
         anchor, observed = self._charger_timer_anchor
-        estimated = anchor + int(time.monotonic() - observed)
+        now = time.monotonic() if sampled_at is None else sampled_at
+        estimated = anchor + int(now - observed)
         if self._charger_estimate_limit is not None:
             estimated = min(estimated, self._charger_estimate_limit)
         if estimated > (self.data.get("time") or 0):

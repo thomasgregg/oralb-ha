@@ -946,7 +946,7 @@ class IOSenseBridge:
             if running:
                 self._start_session()
             else:
-                self._end_session()
+                self._end_session(sampled_at=sampled_at)
                 if (
                     self.address and packet.command == ChargerCommand.BRUSH_STATUS
                     and packet.value == "charging"
@@ -1011,7 +1011,9 @@ class IOSenseBridge:
         self._confirm_session()
         return True
 
-    def _end_session(self, *, schedule_disconnect: bool = True) -> None:
+    def _end_session(
+        self, *, schedule_disconnect: bool = True, sampled_at: float | None = None
+    ) -> None:
         """Finish a charger-managed stream once the brush is genuinely quiet."""
         if not self._session_running:
             return
@@ -1021,7 +1023,7 @@ class IOSenseBridge:
         self._provisional_timer_baseline = None
         self._cancel_live_task()
         if confirmed:
-            self.parent._charger_session_ended()
+            self.parent._charger_session_ended(sampled_at=sampled_at)
         if schedule_disconnect:
             self._schedule_disconnect()
 

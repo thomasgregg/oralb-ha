@@ -79,9 +79,8 @@ implausibly high timer value no longer confirms a jump in brushing time.
 Battery and brush-head life can arrive later in the session. Battery still
 gets the first read when the motor stops.
 
-In the [diagnostic beta](releases/v0.7.51b1.md), the bridge reads the pacer
-schedule after brushing and skips that request during the live session.
-The stable release also reads it during brushing. Without a known schedule,
+The bridge reads the pacer schedule after brushing. During brushing,
+it continues to read the current sector. Until a schedule is available,
 the sector display relies on incoming readings for progress.
 See [bridge timing](docs/protocol.md#live-bridge-timing) for the read order.
 
@@ -343,6 +342,11 @@ until the brush reports its time. If that reading shows the timer has fallen
 behind by more than normal Bluetooth jitter, the display corrects immediately
 and waits for timer progress or confirmation that the motor is running.
 A missed timer reading alone leaves the display counting normally.
+
+When a status check confirms a stop, the final estimate uses the time
+the check began. This keeps Bluetooth reply latency from adding a second
+at stop. Any ticks already displayed during the wait stay visible until
+the brush supplies a new reading or resets.
 
 Last session uses confirmed readings. After the 20-second pause window,
 the first matching handle summary can add up to five seconds to the same

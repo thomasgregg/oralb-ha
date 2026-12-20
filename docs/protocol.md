@@ -676,7 +676,7 @@ that transaction budget. Cancellation cannot retract commands already sent.
 An identical late response that arrives after the next command's delimiter
 remains indistinguishable because the protocol has no transaction IDs.
 Debug logging includes native brush status and live `FF07`, `FF08` and
-`FF09` replies with stream and cycle numbers. The diagnostic beta also logs
+`FF09` replies with stream and cycle numbers. The bridge also logs
 the skipped live `FF26` slot, elapsed request time, rejected replies, errors
 and accepted timer corrections. Request time includes writes and the reply
 wait. Redact Bluetooth addresses and personal information before sharing logs.
@@ -918,29 +918,37 @@ Provisional polling does not consume startup slots.
 | Sector `FF09` | 2, 7, 10, 12 and 15 during startup |
 | Native `BRUSH_STATUS` | 3 and every 5 cycles thereafter |
 | Battery `FF05` | 4, then 34 and every 30 cycles |
-| Pacer schedule `FF26` | 6 |
+| Pacer schedule `FF26` | After brushing |
 | Brush-head remainder `FF2D` | 16 |
 
 From cycle 19, timer and sector share the remaining slots in a repeating
 30-cycle schedule. Mode is rechecked even after a valid first reply because
 the handle can initially report the previous mode. On a normal start, an
 absent first sector reply, a reply shorter than three bytes or a full
-`0xF0` placeholder moves a sector retry to cycle 4, battery to 6 and pacer
-configuration to 12. A final-sector marker (`0xFF`) is valid. The retry
+`0xF0` placeholder moves a sector retry to cycle 4, battery to 6 and the
+pressure-only cycle to 12. A final-sector marker (`0xFF`) is valid. The retry
 keeps pressure and status slots intact. On a reconnect that already
 used timer attempts, battery and timer swap cycles 0 and 4 and the extra
 sector retry is omitted. See [polling.py](../custom_components/oralb_live/polling.py).
 
-[v0.7.51b1](../releases/v0.7.51b1.md) tests the timer reset reported in
-[issue #70](https://github.com/thomasgregg/oralb-ha/issues/70). The bridge
-requests only pressure in the live `FF26` cycle (6, or 12 after an early
-sector retry). Other cycle numbers stay the same. A slow connection can
-reach the next cycle sooner because there is one fewer request. The
-post-session schedule read and direct mode are unchanged. Without a known
-schedule, live `FF09` readings can still supply sector and count, but local
-interpolation waits for a schedule.
+Since [v0.7.51b1](../releases/v0.7.51b1.md), the bridge requests only
+pressure in cycle 6 (12 after an early sector retry). The live stream skips
+`FF26` while the early reset in [issue #70](https://github.com/thomasgregg/oralb-ha/issues/70)
+remains under investigation. Other cycle numbers stay the same. Without a
+known schedule, live `FF09` readings can still supply sector and count,
+but local interpolation waits for a schedule.
 
 A separate 1 Hz ticker advances the display between native readings.
+After a missed motor status check, estimates are limited to five seconds
+past the last brush reading. Another missed check cannot extend that limit.
+A running status clears the limit. A late timer correction can pause
+estimates until the timer advances or the motor is confirmed running.
+
+When a status reply ends a session, the final display estimate uses the
+request start time and preserves any higher value already displayed.
+The pause and summary windows still start when the reply arrives.
+Display estimates never supply the stored duration.
+
 The existing 1.5-second request deadline covers writes and reply together.
 The live watchdog checks for 15 seconds without useful replies. The idle
 disconnect delay remains 3 seconds. These limits do not delay publication

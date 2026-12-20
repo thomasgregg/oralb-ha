@@ -68,7 +68,7 @@ class ChargerProvisionalSessionTests(unittest.TestCase):
         self.parent._charger_session_started.assert_called_once_with(confirmed=True)
 
         self._native(charger_protocol.ChargerCommand.BRUSH_STATUS, "idle")
-        self.parent._charger_session_ended.assert_called_once_with()
+        self.parent._charger_session_ended.assert_called_once_with(sampled_at=None)
 
     def test_ff04_running_promotes_provisional_session(self) -> None:
         self._native(charger_protocol.ChargerCommand.BRUSH_STATUS, "pre_run")
@@ -107,5 +107,5 @@ class ChargerProvisionalSessionTests(unittest.TestCase):
         self.bridge._detach_client()
 
         self.assertFalse(self.bridge._session_running)
-        self.parent._charger_session_ended.assert_called_once_with()
+        self.parent._charger_session_ended.assert_called_once_with(sampled_at=None)
         self.assertFalse(self.parent.data["live"])

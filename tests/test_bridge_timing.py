@@ -483,21 +483,37 @@ def test_issue_70_continuous_run_with_two_advancing_lower_samples(caplog):
     assert "to 18s (last accepted 24s, 22.3s ago)" in caplog.text
 
 
-@pytest.mark.parametrize("duration, events, expected", [
+@pytest.mark.parametrize("duration, events, expected, poll_ms, summary", [
     (20, (
         (2163, 3), (4041, None), (5534, None), (6570, "run"), (8105, None),
         (9434, 10), (10491, None), (11694, None), (12622, "run"), (14976, 16),
         (16605, None), (18470, None), (19076, None), (21934, "timeout"),
         (23910, 20), (25006, None), (25856, None), (27351, 20), (28180, "idle"),
-    ), [*range(15), *range(16, 23), 20]),
+    ), [*range(15), *range(16, 23), 20], None, None),
     (25, (
         (1670, 4), (2777, None), (4086, None), (4898, "run"), (6079, None),
         (6954, 9), (8090, None), (9312, None), (10271, "run"), (13321, None),
         (16325, None), (17427, None), (18045, None), (19352, "run"),
         (20592, 23), (21603, None), (22726, None), (23753, 25), (24675, "idle"),
-    ), [0, 1, *range(4, 26)]),
+    ), [0, 1, *range(4, 26)], None, None),
+    # Beta 5 Tongue Clean. Approximate the start of the idle request
+    # by the preceding FF0B completion. Summary tuples give delay and time.
+    (19, (
+        (1431, 2), (2399, None), (3417, None), (4304, "run"), (5571, None),
+        (6575, 7), (7497, None), (8502, None), (9533, "run"), (10584, 11),
+        (11482, None), (12397, None), (13020, None), (14343, "run"),
+        (15478, 16), (16612, None), (17520, None), (18539, 19), (19371, "idle"),
+    ), list(range(20)), 19161, (29.692, 20)),
+    (24, (
+        (1342, 3), (2262, None), (3283, None), (4309, "run"), (5168, None),
+        (6249, 7), (7397, None), (8411, None), (9323, "run"), (10559, 12),
+        (11784, None), (12812, None), (13324, None), (14879, "run"),
+        (16836, 18), (18955, None), (21507, None), (23558, 24), (25712, "idle"),
+    ), [0, 1, *range(3, 11), *range(12, 26)], 24910, (34.109, 25)),
 ])
-def test_recorded_bridge_display_and_saved_duration(duration, events, expected):
+def test_recorded_bridge_display_and_saved_duration(
+    duration, events, expected, poll_ms, summary,
+):
     """Replay live poll completions in ms, interleaved with independent 1s ticks."""
     async def exercise():
         async with brush() as h:
@@ -512,7 +528,8 @@ def test_recorded_bridge_display_and_saved_duration(duration, events, expected):
             for ms, event in sorted([*events, *ticks]):
                 await h._advance(start + ms / 1000 - h.clock.now)
                 if event == "idle":
-                    c._charger_session_ended()
+                    sampled_at = None if poll_ms is None else start + poll_ms / 1000
+                    c._charger_session_ended(sampled_at=sampled_at)
                 elif event != "tick":
                     if isinstance(event, int):
                         await c._async_apply_charger_passthrough("FF08", bytes([0, event]))
@@ -524,6 +541,52 @@ def test_recorded_bridge_display_and_saved_duration(duration, events, expected):
             assert shown == expected
             await h._advance(21)
             assert [row.duration for row in c.history.rows] == [duration]
+            assert c.data["sessions_today"] == 1
+            if summary:
+                delay, seconds = summary
+                original = c.history.dump()[0]
+                await h._advance(delay - 21)
+                c._parse_advertisement(
+                    _service_info(10, seconds, h.clock.now, mode=6, protocol=9)
+                )
+                assert c.data["last_session_duration"] == seconds
+                assert c.history.dump() == [dict(original, duration=seconds)]
+                assert c.data["sessions_today"] == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("status", [2, 3], ids=["idle", "charging"])
+@pytest.mark.parametrize("latency, before, stopped", [
+    (0.40, 25, 26),  # A full second was already due when the poll started.
+    (0.55, 26, 26),  # The next second falls inside the Bluetooth wait.
+    (0.90, 29, 29),  # The independent ticker already advanced during the wait.
+])
+def test_stop_excludes_reply_latency_without_rewinding(status, latency, before, stopped):
+    """Drive the production request path, including the independent ticker."""
+    async def exercise():
+        async with radio() as r:
+            c = r.h.c
+            r.response_delay = latency
+            r.brush_status[OWN] = 4
+            r.brush_values[OWN, "FF08"] = bytes([0, 24])
+            observed = []
+
+            def stop_on_next_status(client):
+                if client.command == ChargerCommand.BRUSH_STATUS and c._session_active:
+                    observed.append(c.data["time"])
+                    r.brush_status[OWN] = status
+                return False
+
+            r.drop_replies = stop_on_next_status
+            c.async_start()
+            r.advert(OWN, bits=0x48)
+            await r.advance(12)
+            assert observed == [before]
+            assert not c.data["live"]
+            assert c.data["time"] == stopped
+            await r.advance(20)
+            assert [row.duration for row in c.history.rows] == [24]
             assert c.data["sessions_today"] == 1
 
     asyncio.run(exercise())
