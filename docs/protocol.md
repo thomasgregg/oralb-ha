@@ -1264,6 +1264,95 @@ For that reason Oral-B Live:
 - never performs reset, update, erase, reboot, clear-data or low-power
   commands.
 
+## Entity attributes
+
+Use the names below in Home Assistant templates and dashboards. A missing
+attribute or `null` means the value is unknown. Keep a measured zero when
+filtering or calculating totals. Sensor names follow the [entity list](../README.md#entities).
+
+### Last session
+
+The state is the start time of the latest completed session. A later
+[handle record](#session-reconciliation) can correct the same session.
+For a list of sessions, use [Get sessions](../README.md#get-completed-sessions).
+
+| Last session attribute | Meaning and availability |
+| --- | --- |
+| `duration_seconds`, `target_duration_seconds` | Actual brushing time and configured routine length in seconds. The target can be unknown even when the duration is known. |
+| `mode` | Brushing mode for this session. |
+| `display_face`, `display_face_source` | Result face and the source that supplied it. Both can be unknown if the result was missed. |
+| `quadrants_covered` | Number of distinct timed sectors observed. A handle record can supply the configured count when observations are missing. This does not measure mouth coverage. |
+| `high_pressure_events`, `low_pressure_events` | Count of times pressure became high or low, or the counts reported by the handle. |
+| `high_pressure_seconds`, `low_pressure_seconds` | Time in each pressure state in seconds, to tenths. Without samples or a handle record both are unknown. Passive advertisements cannot distinguish low from normal pressure. |
+| `average_pressure_millinewtons`, `maximum_pressure_millinewtons` | Mean and peak force in mN from nonnegative force samples or a handle record. Pressure states alone cannot supply force. |
+| `battery_percent_at_end` | Battery percentage at the end of this session, when known. |
+| `session_id` | Handle's session number, which can be missing on a locally observed session. |
+| `source` | Source of the summary (`advertisement`, `direct_brush`, `charger_bridge` or `retained_session`). The face may come from a different source. |
+
+The following readings on **Last session** update independently, even
+before the first session and with their individual sensors disabled.
+Each pair appears after the first valid reading and can be older or newer
+than the session. See [battery attributes](../README.md#last-session-battery-attributes).
+
+| Reading | Unit | Received at (UTC) |
+| --- | --- | --- |
+| `battery_voltage` | V | `battery_voltage_read_at` |
+| `battery_current` | signed mA | `battery_current_read_at` |
+| `battery_temperature` | °C | `battery_temperature_read_at` |
+
+### Session counts and history
+
+| Sensor | Attribute | Meaning |
+| --- | --- | --- |
+| Sessions today | `count_date` | Local calendar date of the count (`YYYY-MM-DD`), based on session starts. |
+| Session history | `updated_at` | UTC time of the last change to the public list, initially `null`. Corrections can change it without changing the count. Recorder excludes this attribute. |
+
+Each row from `oralb_live.get_sessions` uses its own field names.
+
+| History field | Corresponding value for the same session |
+| --- | --- |
+| `started_at` | **Last session** state, expressed as an ISO 8601 timestamp in UTC |
+| `duration` | `duration_seconds` |
+| `routine_length` | `target_duration_seconds` |
+| `pressure_seconds` | `high_pressure_seconds` only. A session with 15 seconds of low pressure and no high pressure returns `0` when measured. Missing pressure data returns `null`. |
+
+### Live readings and device details
+
+After a restart, **Mode**, **Pacer sector count**, **Target duration** and
+**Battery time remaining** can show [assumed values](#what-survives-a-reload)
+until the handle confirms or clears them.
+
+| Sensor | Attributes | Meaning and availability |
+| --- | --- | --- |
+| Toothbrush state | `connection_mode`, `live_connection`, `data_source` | Configured mode (`live` or `charger_priority`), live connection flag and source of the current data. |
+| Toothbrush state | `charger_address`, `charger_bridge_latency_ms`, `rssi` | Matched charger address, bridge latency in ms when available and brush signal strength in dBm. |
+| Toothbrush state | `state_raw`, `mode_raw` | Numeric state and mode codes. |
+| Toothbrush state | `model`, `model_id`, `protocol_version` | Model name, numeric model ID and BLE protocol version when identified. |
+| Toothbrush state | `firmware_revision`, `firmware_version`, `second_controller_version`, `media_content_version` | Version details as reported by the handle. Support varies by model. |
+| Mode | `mode_raw`, `available_modes`, `available_modes_raw` | Current mode code, list of mode names and matching codes. The list requires a supported mode read. |
+| Pacer sector count and Target duration | `sector_times_seconds`, `target_duration_seconds` | Ordered list of interval lengths and their total in seconds. A sector count alone does not establish a schedule. |
+| Pacer sector | `sector_raw`, `sector_timer_seconds` | [Sector code](#pacer-numbering) and elapsed seconds in the current interval. |
+| Pacer sector | `measurement_type`, `sector_semantics`, `supports_revisits` | Both labels are `timed_pacer`. The revisit flag is `false` because intervals advance in order. |
+| Pressure | `force`, `raw`, `source` | Signed [force word](#pressure-payload) when present, hexadecimal sample and transport. Advertisements supply no force word. |
+| Oscillation angle | `raw` | Hundredths of a degree before conversion to degrees. This diagnostic is disabled by default. |
+| Smiley | `smiley_raw`, `source` | Live face code and transport. The live face can change after the session ends. |
+| SmartRing color | `fourth_byte` | Additional byte from the [handle colour reading](#smartring-led-drive-levels), separate from the RGB channels. |
+| Battery | `last_read`, `source` | Time of the sample and its source. For a retained result, the time is the estimated session end or unknown without a usable brush clock. |
+| Brush head remaining and Brush head brushing time remaining | `refill_state`, `refill_state_raw`, `brushing_time_remaining_seconds` | Brush-head status, its numeric code and remaining active use in seconds. The two sensors show days and hours respectively. Both are disabled by default. |
+
+### iO Sense charger state
+
+The matched charger's read-only **State** sensor exposes these details
+as they become available. The charger and handle have separate devices.
+
+| Attributes | Meaning |
+| --- | --- |
+| `address`, `mac`, `rssi` | Charger address, reported MAC address and signal strength in dBm. |
+| `firmware`, `hardware_version`, `body_color` | Charger firmware, hardware revision and housing colour. |
+| `server_mode`, `internet_connected`, `cloud_connected` | Charger server mode and connectivity flags. Oral-B Live operates locally. |
+| `brush_connected`, `brush_charging`, `brush_paired` | Connection, charging and pairing flags for the handle. |
+| `bridge_connected`, `last_response_latency_ms` | Bridge connection flag and most recent response latency in ms. |
+
 ## Implementation mapping
 
 | Component | Responsibility |
@@ -1303,7 +1392,7 @@ or the name shown in Home Assistant.
 | Elapsed time | `brushing_time` (duration sensor) |
 | Highlighted interval | `sector` (timed pacer) |
 | Interval count and timing | `number_of_sectors` and its `sector_times_seconds` attribute |
-| Pressure | `pressure` |
+| Live pressure | `pressure` |
 | Mode | `mode` |
 | Battery percentage | Sensor with the `battery` device class |
 | Brush-head days left | `refill_days` → `brush_head` (calendar days) |
@@ -1312,6 +1401,12 @@ or the name shown in Home Assistant.
 | Session recap | `last_session` gives the start time. Duration comes from its `duration_seconds` attribute or `last_session_duration`. |
 | Display face | `last_session` attribute `display_face` or the live `smiley` reading |
 | Accent colour | `ring_color` supplies [raw SmartRing LED drive levels](#smartring-led-drive-levels) when no accent is configured. |
+
+For a recap, read `mode`, `target_duration_seconds`, `session_id` and
+`source` from [Last session](#last-session) when available. Read
+`high_pressure_seconds` there and `pressure_seconds` in the
+[history response](#session-counts-and-history). Looking up the history
+field name on the sensor will miss even a measured zero.
 
 For a stalled highlight, compare `sector_raw` on **Pacer sector** with
 `sector_times_seconds` on **Pacer sector count**. Include the card version,
