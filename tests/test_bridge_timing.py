@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.test_battery_refresh import const
+from tests.test_battery_refresh import _service_info, const
 from tests.test_charger_discovery_retry import OWN, radio
 from tests.test_post_session_beta import brush
 from oralb_live.charger_protocol import ChargerCommand
@@ -481,3 +481,120 @@ def test_issue_70_continuous_run_with_two_advancing_lower_samples(caplog):
         asyncio.run(exercise())
     assert "held suspect bridge timer 2" in caplog.text
     assert "to 18s (last accepted 24s, 22.3s ago)" in caplog.text
+
+
+async def _bridge_stop(h):
+    """Model the final native sample and the separate display clock."""
+    c = h.c
+    c._charger_session_started(confirmed=True)
+    await c._async_apply_charger_passthrough("FF07", b"\x06")
+    # The charger joined late. The display first ticked to six before
+    # the handle supplied the 13 s anchor, followed by 18 s near stop.
+    await h._advance(6.97)
+    await c._async_apply_charger_passthrough("FF08", bytes([0, 13]))
+    await h._advance(4.82)
+    await c._async_apply_charger_passthrough("FF08", bytes([0, 18]))
+    await h._advance(3.82)
+    c._charger_session_ended()
+    await c._async_apply_charger_passthrough("FF0A", b"\x06")
+    assert c.data["time"] == 21
+
+
+def test_late_handle_summary_corrects_one_published_bridge_row():
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            await _bridge_stop(h)
+            await h._advance(20)
+            assert c.data["last_session_duration"] == 18
+            start = c.data["last_session_start"]
+            generation = c._session_generation
+            original = c.history.dump()[0]
+            marks = [c.history.updated_at]
+            c.history.subscribe(lambda: marks.append(c.history.updated_at))
+            await h._advance(7.95)
+            for _ in range(2):
+                c._parse_advertisement(_service_info(10, 20, h.clock.now, mode=6, protocol=9))
+                assert c.data["time"] == 20
+                assert c.data["last_session_duration"] == 20
+                assert c.data["last_session_display_face"] == "special_6"
+                assert c.data["sessions_today"] == 1
+                assert c._session_generation == generation
+                assert c._pending_passive_sessions == [(start, 20)]
+                assert c.history.dump() == [dict(original, duration=20)]
+                assert c._recent_finalized_session.duration == 20
+                assert len(marks) == 2
+                assert marks[1] > marks[0]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("case", [
+    "cached", "stale", "before_stop", "expired", "other_mode", "shorter",
+    "zero", "jump", "beyond_stop", "idle", "docked", "menu", "new_run",
+])
+def test_unrelated_or_impossible_summary_does_not_change_history(case):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            await _bridge_stop(h)
+            await h._advance(31 if case == "expired" else 28)
+            original = c.history.dump()
+            if case in {"docked", "menu", "new_run"}:
+                state = {"docked": 4, "menu": 8, "new_run": 3}[case]
+                c._parse_advertisement(_service_info(state, 0, h.clock.now, mode=6))
+            state = 2 if case == "idle" else 10
+            seconds = {"shorter": 17, "zero": 0, "jump": 122, "beyond_stop": 23}.get(case, 20)
+            sample = h.clock.now - {"before_stop": 29, "stale": 16}.get(case, 0)
+            info = _service_info(state, seconds, sample, mode=1 if case == "other_mode" else 6)
+            c._parse_advertisement(info, track_session=case != "cached")
+            assert c.data["last_session_duration"] == 18
+            assert c.history.dump() == original
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("delay", [19.9, 20.1, 28])
+@pytest.mark.parametrize("state", [9, 10])
+def test_summary_either_side_of_grace_persists_once(delay, state):
+    from tests.test_session_reconciliation import _brush, _reload
+
+    async def exercise():
+        async with _brush() as h:
+            c = h.c
+            await c.async_load_session_records()
+            await _bridge_stop(h)
+            await h._advance(delay)
+            await h._feed(state, 20, mode=6, protocol=9, connectable=False)
+            await h._advance(1)
+            assert c.data["last_session_duration"] == 20
+            assert c.data["sessions_today"] == 1
+            assert c._history_dirty
+            await _reload(h)
+            await h.c.async_load_session_records()
+            assert [row.duration for row in h.c.history.rows] == [20]
+            assert h.c.data["last_session_duration"] == 20
+            assert h.c.data["sessions_today"] == 1
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("retained_first", [False, True])
+def test_retained_record_wins_over_late_bridge_summary(retained_first):
+    from tests.test_session_reconciliation import _native_time, _record
+
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            await _bridge_stop(h)
+            await h._advance(28)
+            start = c.data["last_session_start"]
+            rtc = _native_time(h.clock.utcnow()).to_bytes(4, "little")
+            for retained in (retained_first, not retained_first):
+                if retained:
+                    c.data["protocol_version"] = 8
+                    assert await c._async_apply_session_record(_record(start, 19), rtc) == "new"
+                else:
+                    c._parse_advertisement(_service_info(10, 20, h.clock.now, mode=6))
+            assert c.data["last_session_duration"] == 19
+            assert c.data["last_session_source"] == const.DATA_SOURCE_SESSION
+            assert [row.duration for row in c.history.rows] == [19]
+            assert c.data["sessions_today"] == 1
+    asyncio.run(exercise())

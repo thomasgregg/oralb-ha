@@ -32,6 +32,11 @@
       }
     }
   },
+  "entity": {
+    "sensor": {
+      "session_history": { "name": "Session history" }
+    }
+  },
   "services": {
     "get_sessions": {
       "name": "Get sessions",

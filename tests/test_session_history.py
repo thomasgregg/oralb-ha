@@ -57,6 +57,8 @@ def test_recover_after_reload_corrects_only_matching_older_observation():
             await _reload(h)
             await h.c.async_load_session_records()
             assert len(h.c.history.rows) == 2
+            marks = [h.c.history.updated_at]
+            h.c.history.subscribe(lambda: marks.append(h.c.history.updated_at))
             corrected = first - timedelta(seconds=3)
             await _recover(h, _record(corrected, 142))
             for duration in (142, 146):
@@ -64,6 +66,8 @@ def test_recover_after_reload_corrects_only_matching_older_observation():
                     _record(corrected, duration),
                     _native_time(h.clock.utcnow()).to_bytes(4, "little"),
                 ) == "duplicate"
+            assert len(marks) == 3  # First correction and longer copy only.
+            assert marks[0] < marks[1] < marks[2]
             rows = h.c.history.sessions(h.clock.utcnow(), None, None)
             assert rows == [
                 dict(started_at=corrected.isoformat(), duration=146,
@@ -108,6 +112,7 @@ def test_actual_store_and_home_assistant_action(tmp_path):
         with patch.object(hass.config_entries, "async_get_entry", return_value=entry):
             battery = register("battery")
             latest = register("last_session")
+            history_sensor = register("session_history")
             charger = register("iosense-state")
             unrelated = register("other", "other")
         async def call(entity_id=battery, context=None, **data):
@@ -134,7 +139,7 @@ def test_actual_store_and_home_assistant_action(tmp_path):
         await replacement.async_load_session_records()
         hass.data[DOMAIN]["brush"] = replacement
         assert replacement._last_synced_session_ts == 1234
-        assert await call() == await call(latest)
+        assert await call() == await call(latest) == await call(history_sensor)
         assert len((await call())["sessions"]) == 2
         offset = start + timedelta(hours=1)
         assert await call(start=start.isoformat().replace("+00:00", "Z"), end=offset.isoformat()) == {
@@ -189,4 +194,90 @@ def test_replay_does_not_count_again_after_identity_queue_wraps():
             first = _record(now - timedelta(minutes=325), 30, 0)
             assert await h.c._async_apply_session_record(first, rtc) == "duplicate"
             assert h.c.data["sessions_today"] == 65
+    asyncio.run(exercise())
+
+
+def test_history_mark_ignores_replay_and_identity_only_changes():
+    history = SessionHistory()
+    listener = Mock()
+    unsubscribe = history.subscribe(listener)
+    start = NOW - timedelta(seconds=40)
+    history.put(NOW, start, 18, None, None)
+    mark = history.updated_at
+    key = (12, 1, 0)
+    history.put(NOW, start, 18, None, None, key=key, observation=start)
+    history.put(NOW, start, 18, None, None, key=key)
+    assert history.updated_at == mark == NOW
+    listener.assert_called_once_with()
+    for seconds, target, pressure in [(20, None, None), (20, 30, None), (20, 30, 0)]:
+        history.put(NOW, start, seconds, target, pressure, key=key)
+        assert len(history.rows) == 1
+        assert history.updated_at > mark
+        mark = history.updated_at
+    assert listener.call_count == 4
+    unsubscribe()
+    history.put(NOW, start, 21, 30, 0, key=key)
+    assert listener.call_count == 4
+
+
+@pytest.mark.parametrize("stamp", [None, "bad", "2026-01-01", "9999-12-31T23:59:59Z", 5])
+def test_history_upgrade_and_invalid_stamp(stamp):
+    history = SessionHistory()
+    history.put(NOW, NOW, 20, None, None)
+    replacement = SessionHistory()
+    replacement.restore(history.dump(), NOW, stamp)
+    assert replacement.updated_at == NOW
+    assert replacement.dump() == history.dump()
+
+
+def test_history_sensor_tracks_corrections_expiry_restart_and_unload(tmp_path):
+    from custom_components.oralb_live.sensor import SessionHistorySensor
+    from tests.test_sensor_restart import _register, _state
+
+    async def exercise():
+        hass = await _home(tmp_path)
+        brush = handle(hass)
+        await brush.async_load_session_records()
+        entity = SessionHistorySensor(brush)
+        await _register(entity, brush, "session_history")
+        assert entity.translation_key == "session_history"
+        assert entity.entity_category == "diagnostic"
+        assert entity.entity_registry_enabled_default
+        assert entity.device_info["identifiers"] == {(DOMAIN, brush.address)}
+        assert entity._unrecorded_attributes == {"updated_at"}
+        assert _state(entity).state == "0"
+        assert _state(entity).attributes["updated_at"] is None
+        now = dt_util.utcnow()
+        start = now - timedelta(minutes=2)
+        handle(hass, address=OTHER_ADDRESS).history.put(now, start, 30, 30, 0)
+        assert _state(entity).state == "0"
+        brush.history.put(now, start, 18, 30, 0)
+        old = _state(entity)
+        assert old.state == "1"
+        assert old.attributes["updated_at"] == now.isoformat()
+        assert "sessions" not in old.attributes
+        brush.history.put(now, start, 20, 30, 0)
+        stamp = _state(entity).attributes["updated_at"]
+        assert _state(entity).state == "1"
+        assert stamp != old.attributes["updated_at"]
+        assert not brush.available
+        brush._schedule_history_save()
+        expiry = entity._expiry
+        await entity.async_remove()
+        assert expiry.cancelled()
+        await brush.async_stop()
+        replacement = handle(hass)
+        await replacement.async_load_session_records()
+        restored = SessionHistorySensor(replacement)
+        await _register(restored, replacement, "session_history")
+        assert _state(restored).attributes["updated_at"] == stamp
+        assert _state(restored).state == "1"
+        with patch.object(dt_util, "utcnow", return_value=start + timedelta(days=30, seconds=1)):
+            restored._expire()
+            assert _state(restored).state == "0"
+            assert _state(restored).attributes["updated_at"] != stamp
+            assert restored._expiry is None
+            assert replacement._history_dirty
+        await restored.async_remove()
+        await replacement.async_stop()
     asyncio.run(exercise())
