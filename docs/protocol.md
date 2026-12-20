@@ -766,11 +766,9 @@ The other five named colours land at their expected hues using factors derived
 only from white. That supports interpreting the values as LED drive levels,
 but the calibration has not yet been verified across every iO model. Consumers
 that display the colour may apply this correction once for confirmed Oral-B
-values; they must not apply it to a value that has already been converted.
-Toothbrush Card 0.33.0 performs that single Oral-B-specific conversion. A
-future explicitly named derived display-colour attribute can be considered if
-the calibration is confirmed more broadly; the raw sensor state will remain
-unchanged.
+values. Toothbrush Card already applies the correction when it uses the
+ring colour as its accent. Keep the sensor state raw to avoid correcting
+the same colour twice.
 
 ### Pressure payload
 
@@ -1290,3 +1288,37 @@ For that reason Oral-B Live:
 | `tests/test_protocol.py` | captured-packet regression tests with no Home Assistant dependency |
 | `tools/iosense_probe.py` | standalone read-only advertisement, GATT and identity capture |
 | `tools/iosense_night_light.py` | guarded maintainer-only tester for two audited charger settings |
+
+### Toothbrush Card entity mapping
+
+[Toothbrush Card](../README.md#toothbrush-card) finds the handle by the
+`toothbrush_state` translation key on the `oralb_live` device. It looks up
+readings on that device even when iO Sense supplies the data. The keys
+below are entity registry translation keys, independent of the entity ID
+or the name shown in Home Assistant.
+
+| Card reading | Oral-B Live source |
+| --- | --- |
+| State | `toothbrush_state` |
+| Elapsed time | `brushing_time` (duration sensor) |
+| Highlighted interval | `sector` (timed pacer) |
+| Interval count and timing | `number_of_sectors` and its `sector_times_seconds` attribute |
+| Pressure | `pressure` |
+| Mode | `mode` |
+| Battery percentage | Sensor with the `battery` device class |
+| Brush-head days left | `refill_days` → `brush_head` (calendar days) |
+| Brush-head time left | `refill_brushing_time` → `head_time` (hours of active brushing) |
+| Routine target | `routine_length` (seconds) |
+| Session recap | `last_session` gives the start time. Duration comes from its `duration_seconds` attribute or `last_session_duration`. |
+| Display face | `last_session` attribute `display_face` or the live `smiley` reading |
+| Accent colour | `ring_color` supplies [raw SmartRing LED drive levels](#smartring-led-drive-levels) when no accent is configured. |
+
+For a stalled highlight, compare `sector_raw` on **Pacer sector** with
+`sector_times_seconds` on **Pacer sector count**. Include the card version,
+sector setting and `data_source` on **Toothbrush state** in a report.
+
+A card can reconstruct history from Home Assistant Recorder. For direct
+access to [stored sessions](#stored-session-history), use
+[`oralb_live.get_sessions`](../README.md#get-completed-sessions). Watch
+both the `session_history` count and its `updated_at` attribute. A late
+handle report can correct a duration without changing the count.
