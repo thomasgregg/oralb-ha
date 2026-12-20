@@ -212,8 +212,10 @@ target. If nothing matches, `sessions` is an empty list.
 }
 ```
 
-Duration, target routine length and time under high pressure are in
-seconds. A value of `null` means unknown. A measured zero stays zero.
+All three durations are in seconds. For the same session, `pressure_seconds`
+here corresponds to `high_pressure_seconds` on **Last session**. It excludes
+time spent brushing too lightly. A value of `null` means unknown. A measured
+zero stays zero.
 
 For automatic refresh, watch both the **Session history** sensor's count
 and its `updated_at` attribute. A corrected duration changes the timestamp
@@ -241,6 +243,9 @@ and [what survives a reload](docs/protocol.md#what-survives-a-reload).
 
 ## Entities
 
+See the [entity attribute reference](docs/protocol.md#entity-attributes)
+for exact names, units and when each reading is available.
+
 ### Toothbrush device
 
 | Entity | Description |
@@ -249,19 +254,20 @@ and [what survives a reload](docs/protocol.md#what-survives-a-reload).
 | Time | Elapsed brushing time. With iO Sense, the display advances between brush readings. |
 | Pressure | `low`, `normal` or `high` while actively brushing and `unknown` otherwise; direct and charger-forwarded reads also expose raw force as an attribute when available |
 | Drive diagnostics | Brush-head oscillation angle in degrees and a raw unitless drive-target word from direct or charger-forwarded pressure samples; useful for observing mode waveforms and pressure reduction and disabled by default |
-| Mode | Daily clean, sensitive, gum care, whiten, intense, super sensitive, tongue clean, Smart Adapt, gentle white and supported unknown values |
+| Mode | Daily clean, sensitive, gum care, whiten, intense, super sensitive, tongue clean, Smart Adapt, gentle white and other modes. Supported handles list their modes in `available_modes`. |
 | Pacer sector | Current sequential pacer interval (`sector_1` … `sector_8`), advanced locally from the configured schedule and corrected by the brush |
 | Pacer sector timer | Elapsed seconds in the current pacer interval while brushing; `unknown` outside an active session |
-| Pacer sector count | Configured pacer interval count |
-| Target duration | Sum of configured per-sector times |
+| Pacer sector count | Number of timed intervals. `sector_times_seconds` lists their lengths in order. |
+| Target duration | Planned routine length in seconds. Both this sensor and **Pacer sector count** expose `target_duration_seconds` and `sector_times_seconds`. |
 | Smiley | Current brush display face, decoded passively from advertisements or read from FF0A over GATT |
 | SmartRing color | Configured handle SmartRing LED drive levels as raw `#RRGGBB`; restored across Home Assistant restarts and refreshed through direct or charger-mediated brush reads where supported |
 | Battery | Brush battery percentage |
-| Battery diagnostics | Estimated brushing runtime remaining on the current charge, voltage, signed current and temperature where supported |
-| Brush-head diagnostics | Estimated calendar days and active brushing hours remaining where supported |
+| Battery time remaining | Estimated brushing time left on the current charge |
+| Battery diagnostics | Voltage, signed current and temperature where supported |
+| Brush-head diagnostics | **Brush head remaining** estimates calendar days. **Brush head brushing time remaining** estimates hours of active use. |
 | Last session | Start time of the latest completed session, its recorded details, and the most recent supported battery diagnostics |
 | Last session duration | Duration of the latest session |
-| Sessions today | Daily session counter, retained across restarts |
+| Sessions today | Sessions started on the local date in `count_date`, retained across restarts |
 | Session history | Count of sessions in the past 30 days, with the last change time in `updated_at`. Use [Get sessions](#get-completed-sessions) for the list. |
 
 **Pacer sector** follows the brush's timed prompts. A short session can
@@ -327,15 +333,14 @@ is preferred; the ending percentage from a newly retained session result is
 used as a local fallback when a current reading is unavailable. Percentages
 are reported by the brush; Oral-B Live does not smooth drops or rebounds.
 
-The **Last session** attributes can include:
+For automations, read `duration_seconds` and `mode` from **Last session**.
+Use `high_pressure_seconds` for time spent brushing too hard and
+`low_pressure_seconds` for time spent brushing too lightly. See the
+[full session attributes](docs/protocol.md#last-session) for pressure
+events, force, pacer intervals and battery level at the end of the session.
 
-- duration and brushing mode;
-- the result display face captured from an ending advertisement or FF0A;
-- source and session identifier;
-- configured target and sector count, based on observed sectors for a locally reconstructed session;
-- high/low-pressure event counts and durations;
-- average and maximum pressure in millinewtons;
-- battery percentage at the end of the session.
+A later handle report can add a `session_id` and change `source` to
+`retained_session` without creating another session.
 
 Use **Last session** for a completed result, even if the live **Smiley**
 has already switched to `off`. The `display_face` attribute stays `null`
