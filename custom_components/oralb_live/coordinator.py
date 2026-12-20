@@ -118,6 +118,7 @@ from .const import (
     SYNC_STATES,
     brush_firmware_version,
 )
+from .history import SessionHistory, record_key
 from .protocol import (
     advance_pacer_progress,
     advance_session_timer_evidence,
@@ -139,6 +140,12 @@ from .validation import SectorValidator, TimerValidator
 
 _LOGGER = logging.getLogger(__name__)
 _SESSION_SYNC_RESOLVED_RESULTS = frozenset(("new", "unsupported"))
+
+
+def session_store(hass: HomeAssistant, address: str) -> Store:
+    """Use the existing per-handle store across upgrades."""
+    slug = address.replace(":", "").replace("-", "_").lower()
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{slug}", private=True)
 
 
 def _decode_time(hi: int, lo: int) -> int:
@@ -375,7 +382,9 @@ class OralBLiveCoordinator:
         self._last_synced_session_ts: int | None = None
         self._session_record_keys: list[tuple[int, int, int]] = []
         self._latest_session_record_key: tuple[int, int, int] | None = None
+        self.history = SessionHistory()
         self._session_records_loaded = False
+        self._history_dirty = False
         self._session_record_lock = asyncio.Lock()
         self._session_generation = 0
         self._processed_session_generation = 0
@@ -407,8 +416,7 @@ class OralBLiveCoordinator:
         self.charger: IOSenseBridge | None = (
             IOSenseBridge(self) if mode == CONNECTION_MODE_CHARGER else None
         )
-        slug = address.replace(":", "").replace("-", "_").lower()
-        self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{slug}")
+        self._store = session_store(hass, address)
 
     # ------------------------------------------------------------------ setup
     @callback
@@ -506,6 +514,8 @@ class OralBLiveCoordinator:
             # The brief client is local to its task. Wait for its bounded
             # disconnect before allowing a replacement coordinator to start.
             await asyncio.gather(sync_task, return_exceptions=True)
+        if self._history_dirty:
+            await self._async_save_session_records()
 
     # -------------------------------------------------------------- passive
     @callback
@@ -856,6 +866,8 @@ class OralBLiveCoordinator:
     @callback
     def _async_reset_sessions_today(self, now: datetime) -> None:
         """Reset the daily counter at Home Assistant's local midnight."""
+        if self.history.prune(dt_util.utcnow()):
+            self._schedule_history_save()
         self._sessions_today_date = now.date()
         self._sessions_today_changed = True
         self._pending_legacy_sessions_today = None
@@ -2192,21 +2204,7 @@ class OralBLiveCoordinator:
                 charger_association=charger_association,
             )
 
-    @staticmethod
-    def _session_record_key(value: Any) -> tuple[int, int, int] | None:
-        """Validate an optional identity from the version-1 storage extension."""
-        if (
-            isinstance(value, (list, tuple))
-            and len(value) == 3
-            and all(type(part) is int for part in value)
-            and 0 < value[0] <= 0xFFFFFFFF
-            and 0 <= value[1] <= 0x1FFF
-            and 0 <= value[2] <= 7
-        ):
-            return (value[0], value[1], value[2])
-        return None
-
-    async def _async_load_session_records(self) -> None:
+    async def async_load_session_records(self) -> None:
         """Read old timestamp-only stores and the bounded identity history."""
         if self._session_records_loaded:
             return
@@ -2224,17 +2222,29 @@ class OralBLiveCoordinator:
         records = stored.get("session_records", [])
         if isinstance(records, list):
             for value in records[-SESSION_RECORD_HISTORY_SIZE:]:
-                if (key := self._session_record_key(value)) is not None:
+                if (key := record_key(value)) is not None:
                     if key not in self._session_record_keys:
                         self._session_record_keys.append(key)
-        self._latest_session_record_key = self._session_record_key(
+        self._latest_session_record_key = record_key(
             stored.get("last_session_key")
         )
+        self.history.restore(stored.get("session_history"), dt_util.utcnow())
         self._session_records_loaded = True
 
     async def _async_save_session_records(self) -> None:
         """Persist record identities alongside the backwards-compatible marker."""
-        await self._store.async_save({
+        await self._store.async_save(self._session_store_data())
+
+    def _schedule_history_save(self) -> None:
+        """Coalesce local writes and let HA flush on shutdown."""
+        if self._session_records_loaded:
+            self._history_dirty = True
+            self._store.async_delay_save(self._session_store_data, 1)
+
+    def _session_store_data(self) -> dict[str, Any]:
+        self._history_dirty = False
+        return {
+            "session_history": self.history.dump(),
             "last_session_ts": self._last_synced_session_ts,
             "last_session_key": (
                 list(self._latest_session_record_key)
@@ -2242,7 +2252,7 @@ class OralBLiveCoordinator:
                 else None
             ),
             "session_records": [list(value) for value in self._session_record_keys],
-        })
+        }
 
     async def _async_reconcile_session_record(
         self,
@@ -2332,7 +2342,7 @@ class OralBLiveCoordinator:
                 raw_hex,
             )
             return "invalid"
-        await self._async_load_session_records()
+        await self.async_load_session_records()
         if (
             self._stopping
             or generation != (self._session_generation, self._session_face_generation)
@@ -2389,18 +2399,17 @@ class OralBLiveCoordinator:
             and isinstance(current_duration, int)
             and duration > current_duration
         )
+        retained = self.history.by_key(key)
         candidate = None
-        if (
-            start is not None
-            and not refines_same_timestamp
-            and self._pending_passive_sessions
-        ):
+        if start is not None and not refines_same_timestamp and retained is None:
+            # Include older observations and those made before a reload.
+            observations = set(self._pending_passive_sessions)
+            observations.update(
+                (row.start, row.duration) for row in self.history.rows if row.key is None
+            )
             candidate = min(
-                (
-                    entry for entry in self._pending_passive_sessions
-                    if _matches_observation(start, duration, *entry)
-                ),
-                key=lambda entry: abs((start - entry[0]).total_seconds()),
+                (entry for entry in observations if _matches_observation(start, duration, *entry)),
+                key=lambda entry: (abs((start - entry[0]).total_seconds()), entry[0]),
                 default=None,
             )
         matched_passive_start = candidate[0] if candidate is not None else None
@@ -2412,7 +2421,7 @@ class OralBLiveCoordinator:
             and matched_passive_start is None
         )
         if (
-            key in self._session_record_keys or legacy_duplicate
+            retained is not None or key in self._session_record_keys or legacy_duplicate
         ) and not refines_same_timestamp:
             if current_identity and duration == current_duration:
                 # The same session can supply previously missing fields
@@ -2421,6 +2430,13 @@ class OralBLiveCoordinator:
                     self.data["last_session_sectors"] = parsed["number_of_sectors"]
                 if self.data["last_session_battery_end"] is None:
                     self.data["last_session_battery_end"] = battery_end
+            if retained is not None and duration > retained.duration:
+                # A longer copy of an older record must not replace Last session.
+                self.history.put(
+                    dt_util.utcnow(), retained.start, duration, parsed["target_duration"],
+                    parsed["high_pressure_time"], key=key,
+                )
+                await self._async_save_session_records()
             if legacy_duplicate:
                 # Migrate the known record even when no new summary is needed.
                 # Otherwise the first newer record would erase this identity,
@@ -2449,7 +2465,8 @@ class OralBLiveCoordinator:
             refines_same_timestamp or matched_passive_start is not None
         )
         if candidate is not None:
-            self._pending_passive_sessions.remove(candidate)
+            if candidate in self._pending_passive_sessions:
+                self._pending_passive_sessions.remove(candidate)
         elif (
             not refines_same_timestamp
             and previous_start is not None
@@ -2477,7 +2494,10 @@ class OralBLiveCoordinator:
 
         updates_latest_session = (
             previous_start is None
-            or matched_passive_start == previous_start
+            or (
+                matched_passive_start is not None
+                and matched_passive_start.replace(microsecond=0) == previous_start.replace(microsecond=0)
+            )
             or (matched_passive_start is None and reconciles_passive_session)
             or start >= previous_start
         )
@@ -2507,6 +2527,11 @@ class OralBLiveCoordinator:
             self.data["last_session_source"] = DATA_SOURCE_SESSION
             self._last_synced_session_ts = session_ts
             self._latest_session_record_key = key
+        self.history.put(
+            dt_util.utcnow(), start, duration, parsed["target_duration"],
+            parsed["high_pressure_time"], key=key,
+            observation=matched_passive_start,
+        )
         if key not in self._session_record_keys:
             self._session_record_keys.append(key)
             self._session_record_keys = self._session_record_keys[
@@ -2962,6 +2987,20 @@ class OralBLiveCoordinator:
                 for start, duration in self._pending_passive_sessions
             ]
 
+        # A late menu continuation may follow an authoritative FF29 correction.
+        # Keep that identity and its corrected start when extending the row.
+        retained_key = None
+        if was_counted and self.data.get("last_session_source") == DATA_SOURCE_SESSION:
+            retained_key = self._latest_session_record_key
+        retained = self.history.by_key(retained_key) if retained_key is not None else None
+        if retained is not None:
+            self.data["last_session_start"] = retained.start
+        self.history.put(
+            dt_util.utcnow(), self.data["last_session_start"],
+            self.data["last_session_duration"], self.data["last_session_target_duration"],
+            self.data["last_session_high_pressure_time"], key=retained_key,
+        )
+        self._schedule_history_save()
         pending.counted = True
         self._recent_finalized_session = replace(
             pending,

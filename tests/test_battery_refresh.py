@@ -227,6 +227,7 @@ class BatteryRefreshTests(unittest.IsolatedAsyncioTestCase):
         )
         self.c._store.async_load = AsyncMock(return_value={})
         self.c._store.async_save = AsyncMock()
+        self.c._store.async_delay_save = MagicMock()
         self.c.data.update(
             battery=99, battery_source="restored",
             battery_updated_at=WALL_START - timedelta(days=9),

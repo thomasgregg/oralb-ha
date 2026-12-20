@@ -195,6 +195,7 @@ async def _reload(h, restore_order=("last_session", "sessions_today", "battery")
     )
     h.c._store.async_load = old_store.async_load
     h.c._store.async_save = old_store.async_save
+    h.c._store.async_delay_save = old_store.async_delay_save
     h.c._async_establish_brush_connection = AsyncMock(side_effect=h._connect)
     for key in restore_order:
         description = next(item for item in sensor.SENSORS if item.key == key)
