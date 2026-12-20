@@ -1100,7 +1100,9 @@ class IOSenseBridge:
                             self.address, generation, live_tick,
                         )
                     elif action == "BRUSH_STATUS":
-                        await self._async_get(ChargerCommand.BRUSH_STATUS)
+                        status = await self._async_get(ChargerCommand.BRUSH_STATUS)
+                        if owns_stream() and (status is None or status.value == "run"):
+                            self.parent._charger_status_polled(running=status is not None)
                     else:
                         value = await self._async_passthrough(action)
                         if action == "FF09" and live_tick == 2:

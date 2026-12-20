@@ -295,6 +295,10 @@ virtual clock and simulated Bluetooth replies.
 - Replay the iO Sense display sequence 20 → 21 → 22 → 20. Delay the idle
   poll and check that estimates stay paused until native progress or a new
   run. Cover short duplicate replies, advancing readings and real rollbacks.
+- Replay the recorded 20s and 25s bridge runs with independent display ticks.
+  After a status timeout, check for a single 22 → 20 correction. After a
+  missed timer read alone, verify continuous counting through the 13.638s
+  gap. Check recovery on timer progress, a running reply and a new session.
 - Deliver a simulated 25-second handle summary 35.64 seconds after idle
   with a final native reading of 20. Check the 40-second cutoff, five-second
   gain limit, elapsed time at stop, stale packets, duplicate summaries,

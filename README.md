@@ -337,6 +337,13 @@ display, the display waits for it to catch up. If the brush repeats the
 same positive reading after two seconds or more, the display returns to
 that value and waits for the brush timer to move again.
 
+If a motor status check times out, the display can count up to five seconds
+past the last timer reading. It keeps any higher value already displayed
+until the brush reports its time. If that reading shows the timer has fallen
+behind by more than normal Bluetooth jitter, the display corrects immediately
+and waits for timer progress or confirmation that the motor is running.
+A missed timer reading alone leaves the display counting normally.
+
 Last session uses confirmed readings. After the 20-second pause window,
 the first matching handle summary can add up to five seconds to the same
 session if it arrives within 40 seconds of the stop. The original start

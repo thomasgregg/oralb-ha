@@ -483,6 +483,133 @@ def test_issue_70_continuous_run_with_two_advancing_lower_samples(caplog):
     assert "to 18s (last accepted 24s, 22.3s ago)" in caplog.text
 
 
+@pytest.mark.parametrize("duration, events, expected", [
+    (20, (
+        (2163, 3), (4041, None), (5534, None), (6570, "run"), (8105, None),
+        (9434, 10), (10491, None), (11694, None), (12622, "run"), (14976, 16),
+        (16605, None), (18470, None), (19076, None), (21934, "timeout"),
+        (23910, 20), (25006, None), (25856, None), (27351, 20), (28180, "idle"),
+    ), [*range(15), *range(16, 23), 20]),
+    (25, (
+        (1670, 4), (2777, None), (4086, None), (4898, "run"), (6079, None),
+        (6954, 9), (8090, None), (9312, None), (10271, "run"), (13321, None),
+        (16325, None), (17427, None), (18045, None), (19352, "run"),
+        (20592, 23), (21603, None), (22726, None), (23753, 25), (24675, "idle"),
+    ), [0, 1, *range(4, 26)]),
+])
+def test_recorded_bridge_display_and_saved_duration(duration, events, expected):
+    """Replay live poll completions in ms, interleaved with independent 1s ticks."""
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c._charger_session_started(confirmed=True)
+            await c._async_apply_charger_passthrough("FF07", b"\x06")
+            start = h.clock.now
+            shown = [c.data["time"]]
+            # None means no timer/status evidence, including the lost FF08
+            # at +13.321s in the 25s run. The bridge still updates the display.
+            ticks = [(ms, "tick") for ms in range(1000, events[-1][0], 1000)]
+            for ms, event in sorted([*events, *ticks]):
+                await h._advance(start + ms / 1000 - h.clock.now)
+                if event == "idle":
+                    c._charger_session_ended()
+                elif event != "tick":
+                    if isinstance(event, int):
+                        await c._async_apply_charger_passthrough("FF08", bytes([0, event]))
+                    elif event in ("timeout", "run"):
+                        c._charger_status_polled(running=event == "run")
+                    c._advance_charger_timer()
+                if c.data["time"] != shown[-1]:
+                    shown.append(c.data["time"])
+            assert shown == expected
+            await h._advance(21)
+            assert [row.duration for row in c.history.rows] == [duration]
+            assert c.data["sessions_today"] == 1
+
+    asyncio.run(exercise())
+
+
+def test_lost_status_and_timer_limit_ticks_until_running_reply():
+    """Exercise an actual request timeout, then a successful run poll without FF08."""
+    async def exercise():
+        async with radio() as r:
+            c = r.h.c
+            r.brush_status[OWN] = 4
+            r.brush_values[OWN, "FF08"] = lambda: b"\x00\x0a" if r.elapsed < 1 else b""
+            r.drop_replies = lambda client: (
+                client.command == ChargerCommand.BRUSH_STATUS and 2 < r.elapsed < 7
+            )
+            c.async_start()
+            r.advert(OWN, bits=0x48)
+            await r.advance(5.2)
+            assert c.data["time"] == 15
+            await r.advance(3)
+            assert c.data["time"] == 15
+            await r.advance(1)
+            assert c.data["time"] == 19
+            assert c._session_active
+            assert not c.history.rows
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("recovery", ["timer", "run", "new_session"])
+def test_late_timer_after_lost_status_waits_for_fresh_evidence(recovery):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            await read("FF08", bytes([0, 16]))
+            await h._advance(6)
+            c._charger_status_polled(running=False)
+            await h._advance(3)
+            assert c.data["time"] == 22
+            await read("FF08", bytes([0, 20]))
+            assert c.data["time"] == 20
+            await h._advance(0.2)
+            await read("FF08", bytes([0, 20]))  # Fast duplicate.
+            await read("FF08", bytes([0, 60]))  # Invalid.
+            await read("FF08", bytes([1, 15]))  # Unconfirmed jump.
+            c._charger_status_polled(running=False)
+            await h._advance(2)
+            assert c.data["time"] == 20
+            if recovery == "new_session":
+                c._charger_session_ended()
+                await h._advance(21)
+                assert [row.duration for row in c.history.rows] == [20]
+                c._charger_session_started(confirmed=True)
+                await h._advance(23)
+                assert c.data["time"] == 23
+            else:
+                if recovery == "timer":
+                    await read("FF08", bytes([0, 22]))
+                else:
+                    c._charger_status_polled(running=True)
+                await h._advance(2.8)
+                assert c.data["time"] == 24
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("seconds", [13, 14, 15])
+def test_advancing_timer_within_jitter_after_missed_status(seconds):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c._charger_session_started(confirmed=True)
+            await c._async_apply_charger_passthrough("FF08", bytes([0, 10]))
+            await h._advance(4)
+            c._charger_status_polled(running=False)
+            await h._advance(1)
+            await c._async_apply_charger_passthrough("FF08", bytes([0, seconds]))
+            assert c.data["time"] == 15
+            await h._advance(3)
+            assert c.data["time"] == seconds + 3
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("idle_delay", [0.926, 3.2])
 def test_repeated_native_timer_corrects_overshoot_and_stops_speculative_ticks(idle_delay):
     async def exercise():
