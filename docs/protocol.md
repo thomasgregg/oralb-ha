@@ -105,9 +105,16 @@ up to 64 retained-record identities per brush to recognize replays. Each
 identity combines the brush timestamp, session ID and user ID.
 
 The coordinator keeps up to ten unmatched local observations in memory.
-After reload, only the restored latest local session is available for that
-match. A live connection, an in-progress validation and a running display
-timer do not resume from restored sensor values.
+When matching a saved handle record, it also searches the unmatched entries
+in the brush's stored 30-day history. This allows a later read to correct
+an older session after a reload without overwriting a newer **Last session**.
+
+Restoring a sensor does not start a Bluetooth connection or resume a live
+timer. Battery runtime, mode, pacer count and target duration can remain
+assumed until the brush confirms or clears each reading. If a fresh sector
+count conflicts with the saved schedule, the target waits for a new schedule.
+The [battery attributes](../README.md#last-session-battery-attributes) on
+**Last session** keep their individual timestamps.
 
 See [implementation mapping](#implementation-mapping) for the source files
 and [live bridge timing](#live-bridge-timing) for the request order.
@@ -391,7 +398,7 @@ Advertisements provide the passive fallback and are the data source used by
 Home Assistant's built-in Oral-B integration. The brush stops broadcasting
 while a client owns the toothbrush connection slot.
 
-Oral-B Live v0.7.43 subscribes by brush address with `connectable=False`, so
+Oral-B Live subscribes by brush address with `connectable=False`, so
 Home Assistant delivers changed advertisements from both scanner types.
 During setup, cached advertisements can seed the displayed values without
 starting a session or triggering a read. While direct GATT or the charger
@@ -901,11 +908,10 @@ derived two-read timings are:
 
 ### Live bridge timing
 
-The measurements above describe hardware benchmarks. The following policy
-applies to [v0.7.50](../releases/v0.7.50.md). A confirmed stream targets
-one cycle per second. Each cycle requests pressure (`FF0B`) and at most one
-auxiliary value. A slow pair of requests stretches the cycle. No requests
-overlap and the bridge never adds a third read to catch up. Motion (`FF0D`)
+During live brushing, the bridge aims for one cycle per second. Each cycle
+requests pressure (`FF0B`) and at most one auxiliary value. A slow pair of
+requests stretches the cycle. Requests run one at a time and the bridge
+never adds a third read to catch up. Motion (`FF0D`)
 stays outside the live loop.
 
 Cycle numbers start at zero after confirmation and any continuation reads.
@@ -931,18 +937,26 @@ keeps pressure and status slots intact. On a reconnect that already
 used timer attempts, battery and timer swap cycles 0 and 4 and the extra
 sector retry is omitted. See [polling.py](../custom_components/oralb_live/polling.py).
 
-Since [v0.7.51b1](../releases/v0.7.51b1.md), the bridge requests only
-pressure in cycle 6 (12 after an early sector retry). The live stream skips
-`FF26` while the early reset in [issue #70](https://github.com/thomasgregg/oralb-ha/issues/70)
-remains under investigation. Other cycle numbers stay the same. Without a
-known schedule, live `FF09` readings can still supply sector and count,
-but local interpolation waits for a schedule.
+The bridge requests pressure alone in cycle 6 (cycle 12 after an early
+sector retry). It reads the pacer schedule (`FF26`) after brushing.
+The cause of the early timer resets reported in
+[issue #70](https://github.com/thomasgregg/oralb-ha/issues/70) remains
+under investigation. Without a known schedule, live `FF09` readings can still supply sector
+and count, but local interpolation waits for a schedule.
 
-A separate 1 Hz ticker advances the display between native readings.
-After a missed motor status check, estimates are limited to five seconds
-past the last brush reading. Another missed check cannot extend that limit.
-A running status clears the limit. A late timer correction can pause
-estimates until the timer advances or the motor is confirmed running.
+A separate 1 Hz ticker advances the display between brush readings.
+
+- If the brush timer advances but trails the display by up to two seconds,
+  the display normally waits for it to catch up. A repeated positive reading
+  after at least two seconds resets the display to that value and pauses
+  estimates until the brush timer moves again.
+- A missed motor status check limits estimates to five seconds beyond the
+  last brush reading. Another missed check cannot extend the limit. A missed
+  timer read alone does not impose this limit.
+- While limited, a timer that advances more than two seconds less than the
+  elapsed time and still trails the display can correct it immediately.
+  Estimates then wait for timer progress or confirmation that the motor
+  is running.
 
 When a status reply ends a session, the final display estimate uses the
 request start time and preserves any higher value already displayed.
@@ -1051,7 +1065,7 @@ protocol versions keep the locally reconstructed session.
 
 ### Protocol-6 captures
 
-Starting with [v0.7.44b1](../releases/v0.7.44b1.md), direct-sync debug lines show
+For protocol 6, direct-sync debug lines show
 raw `FF29` and `FF22` with read timestamps, same-connection `FF05` when available,
 and the last locally reconstructed session. An incomplete record/clock pair
 remains eligible for a bounded retry. Fresh `FF05` is applied independently.
@@ -1098,7 +1112,7 @@ time. A confirmed rollback also corrects the estimate. A resumed session
 keeps its predecessor's start. For an unseen record, the nearest local
 start within two minutes qualifies only if the two brushing intervals
 overlap when both durations are known. Touching endpoints are separate.
-The same check applies to Last session restored after a reload. An older,
+The same check applies to stored observations after a reload. An older,
 disjoint record can increase today's count while leaving the latest
 summary and display face intact.
 When an authoritative correction crosses local midnight, only the matching
@@ -1126,6 +1140,14 @@ window allows an advancing timer pair to reconnect that active fragment to
 its counted predecessor. A restart after expiry gets no such extension.
 There is no polling or additional sleep for this check.
 
+After the pause window closes, a matching summary advertisement can still
+extend the last iO Sense session. It must arrive within 40 seconds of the
+stop, match the observed mode and belong to the same run. The gain is
+limited to five seconds and to the time from the last brush timer reading
+to the stop, allowing one second for rounding. A new run or a saved
+`FF29` result prevents this correction. The start and count stay unchanged.
+This uses existing broadcasts without scheduling another Bluetooth read.
+
 After a missed stop, a confirmed session can end at the last motor sample
 when the brush goes unavailable beyond the pause grace and no live owner
 remains. This applies to direct notifications and scanner fallback. If
@@ -1150,6 +1172,28 @@ verdict. A face from an active advertisement immediately before the stop can
 supply a provisional result. A valid face from the quiet state for that same
 session can replace it within the capture window. A later menu wake cannot
 replace a confirmed result.
+
+### Stored session history
+
+The [Get sessions action](../README.md#get-completed-sessions) reads the
+local history for one loaded brush. It accepts an enabled Oral-B Live
+sensor on the handle, including **Session history**. Charger sensors are
+excluded. For user calls, Home Assistant checks read access to the selected
+sensor and to **Last session** when registered.
+
+The store keeps completed sessions by UTC start time for up to 30 days.
+A saved handle record can replace a matching observation. The private
+record identity prevents duplicate entries and stays out of the action
+response. **Sessions today** counts by local start date. A corrected start
+can move a session across midnight and change that count.
+
+The `session_history` diagnostic sensor reports the unfiltered count.
+Its `updated_at` attribute starts at `null` for a new history and changes
+when the public data changes, including corrections and expiry. A replay
+or a change to the private identity alone does not trigger a refresh.
+The sensor schedules expiry even while the brush sleeps. Recorder can
+record the count but excludes the timestamp. Removing the brush entry
+removes its local list independently of Recorder.
 
 ### Availability after a session
 
@@ -1236,6 +1280,9 @@ For that reason Oral-B Live:
 | `tests/test_bridge_timing.py` | proxy latency, read budgets, dropped replies, docking and pause boundaries |
 | `protocol.py` | pure toothbrush payload decoders including exact `FF29` and zero-based `FF09` pacer sectors |
 | `coordinator.py` | source selection, live state, timer/pacer extrapolation, sampled pressure tracking and retained-session reconciliation |
+| `history.py` | per-brush summaries, matching by identity, retention and change notifications |
+| `services.py` | read-only session queries, date filters, entity checks and permissions |
+| `tests/test_session_history.py` | history correction, reload, service responses, date boundaries and sensor expiry |
 | `sensor.py` | push updates, restored readings and separate brush and matched charger devices |
 | `tests/test_iosense_state.py` | provisional menus, docking, rapid restarts and unknown charger status |
 | `tests/test_session_boundaries.py` | pickup during release, pause deadlines, late joins and missed stops |
