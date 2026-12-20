@@ -12,7 +12,7 @@ from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from custom_components.oralb_live import async_remove_entry, async_setup
+from custom_components.oralb_live import async_remove_entry, async_setup, sensor
 from custom_components.oralb_live.const import DOMAIN
 from custom_components.oralb_live.history import SessionHistory
 from tests.test_sensor_restart import _brush as handle, _home, OTHER_ADDRESS
@@ -95,6 +95,62 @@ def test_clock_required_for_unseen_session_and_no_overlap_guess():
     asyncio.run(exercise())
 
 
+def _assert_pressure(h, high, low):
+    """Compare the recap attributes with the single public history row."""
+    description = next(item for item in sensor.SENSORS if item.key == "last_session")
+    entity = sensor.OralBLiveSensor(h.c, description)
+    with patch.object(entity, "async_write_ha_state"):
+        entity._handle_update(h.c.data)
+    attrs = entity.extra_state_attributes
+    assert attrs["high_pressure_seconds"] == high
+    assert attrs["low_pressure_seconds"] == low
+    [row] = h.c.history.sessions(h.clock.utcnow(), None, None)
+    assert row["pressure_seconds"] == high
+
+
+@pytest.mark.parametrize(("pressure", "high", "low"), [
+    (None, None, None),
+    ("normal", 0, 0),
+    ("low", 0, 15),
+    ("high", 15, 0),
+])
+def test_session_pressure_distinguishes_missing_zero_and_measured(pressure, high, low):
+    async def exercise():
+        async with _brush() as h:
+            await h.c.async_load_session_records()
+            h.c._begin_session(confirmed=True)
+            if pressure is not None:
+                h.c._track_session_pressure(pressure)
+            await h._advance(15)
+            h.c._track_session_time(15, confirm_session=True)
+            h.c._end_session()
+            await h._advance(20)
+            _assert_pressure(h, high, low)
+
+    asyncio.run(exercise())
+
+
+def test_late_pressure_correction_updates_recap_and_history_once():
+    async def exercise():
+        async with _brush() as h:
+            start = await _complete(h, duration=120)
+            _assert_pressure(h, 0, 0)
+            before = h.c.history.updated_at
+            record = _record(start, 120)
+            await _recover(h, record)
+            _assert_pressure(h, 10, 1)
+            corrected = h.c.history.updated_at
+            assert corrected > before
+
+            rtc = _native_time(h.clock.utcnow()).to_bytes(4, "little")
+            assert await h.c._async_apply_session_record(record, rtc) == "duplicate"
+            _assert_pressure(h, 10, 1)
+            assert h.c.history.updated_at == corrected
+            assert h.c.data["sessions_today"] == 1
+
+    asyncio.run(exercise())
+
+
 def test_actual_store_and_home_assistant_action(tmp_path):
     async def exercise():
         hass = await _home(tmp_path)
@@ -148,6 +204,10 @@ def test_actual_store_and_home_assistant_action(tmp_path):
         }
         assert (await call(start=offset.isoformat()))["sessions"] == [
             dict(started_at=offset.isoformat(), duration=30, routine_length=30, pressure_seconds=0)
+        ]
+        replacement.history.put(now, offset, 30, 30, 12.5, key=(100, 1, 0))
+        assert [row["pressure_seconds"] for row in (await call(history_sensor))["sessions"]] == [
+            None, 12.5,
         ]
         for invalid in [charger, unrelated, "sensor.no_such_brush"]:
             with pytest.raises(ServiceValidationError):
