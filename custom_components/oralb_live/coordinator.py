@@ -141,10 +141,11 @@ from .validation import SectorValidator, TimerValidator
 _LOGGER = logging.getLogger(__name__)
 _SESSION_SYNC_RESOLVED_RESULTS = frozenset(("new", "unsupported"))
 
-# An iO Sense can release the handle after the 20 s pause window. Accept
-# only a short tail from the first handle summary, without extending grace.
-_BRIDGE_SUMMARY_WINDOW_SECONDS = 30
+# A handle summary arrived 35.64 s after bridge idle on an iO 10.
+# Allow delivery jitter without extending pause grace or packet freshness.
+_BRIDGE_SUMMARY_WINDOW_SECONDS = 40
 _BRIDGE_SUMMARY_MAX_GAIN_SECONDS = 5
+_BRIDGE_DISPLAY_JITTER_SECONDS = 2
 
 
 def session_store(hass: HomeAssistant, address: str) -> Store:
@@ -404,6 +405,7 @@ class OralBLiveCoordinator:
         self._last_session_restore_complete = False
         self._last_protocol6_session_record: bytes | None = None
         self._charger_timer_anchor: tuple[int, float] | None = None
+        self._charger_timer_stalled = False
         self._bridge_join: tuple[datetime, float] | None = None
         self._charger_tick_task: asyncio.Task | None = None
         self._pacer_anchor: tuple[int, int, int] | None = None
@@ -670,6 +672,13 @@ class OralBLiveCoordinator:
         stopped = self._bridge_idle_since
         recent = self._recent_finalized_session
         now = time.monotonic()
+        if stopped is not None:
+            _LOGGER.debug(
+                "%s: handle summary %.3fs after bridge idle, age %.3fs, "
+                "timer %ss, mode %s, last duration %ss",
+                self.name, now - stopped, now - sample, seconds, mode,
+                recent.duration if recent else None,
+            )
         # A new state clears the idle edge. Require both the packet and its
         # delivery to be recent, with no intervening run or retained record.
         if (
@@ -1328,6 +1337,7 @@ class OralBLiveCoordinator:
             self.data["sector_timer"] = 0
             self._pacer_anchor = None
         self._charger_timer_anchor = (seconds, now)
+        self._charger_timer_stalled = False
         self._apply_state(RUNNING_STATE, confirm_session=confirmed)
         # Without a known start this may be a late join. Accept its first
         # native timer immediately, even when already minutes into the run.
@@ -1460,9 +1470,9 @@ class OralBLiveCoordinator:
                 self._pending_session is None or seconds >= self._pending_session.duration
                 or (previous is not None and previous[0] < seconds)
             ):
-                self._charger_timer_anchor = (seconds, now)
-                self.data["time"] = seconds
-                self._update_pacer_progress()
+                # A pending resume can use a synthetic baseline from the old run.
+                same_run = self._session_active and self._session_confirmed and pending is None
+                self._set_charger_timer(seconds, now, previous if same_run else None)
         elif short_uuid == "FF09" and len(raw) >= 3:
             if not (self._session_active and self._session_confirmed) or self._bridge_sector.accept(
                 raw[0], raw[2], self.data.get("number_of_sectors")
@@ -1578,9 +1588,43 @@ class OralBLiveCoordinator:
             self._reset_session_sync_retry()
             self._push()
 
+    def _set_charger_timer(
+        self, seconds: int, now: float, previous: tuple[int, float] | None
+    ) -> None:
+        """Rebase on every accepted FF08, keeping display ticks out of history."""
+        displayed = self.data.get("time") or 0
+        # A repeat after several ticks can be the final value before the
+        # motor status poll. Correct it once and wait for native progress.
+        self._charger_timer_stalled = (
+            previous is not None and seconds == previous[0] and seconds > 0
+            and (
+                self._charger_timer_stalled
+                or now - previous[1] >= _BRIDGE_DISPLAY_JITTER_SECONDS
+            )
+        )
+        self._charger_timer_anchor = (seconds, now)
+        # With actual forward progress, let the clock catch up to a small
+        # display lead. Never mask a native rollback or a session boundary.
+        hold_display = (
+            previous is not None and 0 < previous[0] < seconds
+            and 0 < displayed - seconds <= _BRIDGE_DISPLAY_JITTER_SECONDS
+        )
+        if previous is not None and previous[0] <= seconds < displayed:
+            _LOGGER.debug(
+                "%s: bridge display %ss, native timer %ss after %.3fs, "
+                "holding display %s, estimates paused %s",
+                self.name, displayed, seconds, now - previous[1],
+                hold_display, self._charger_timer_stalled,
+            )
+        self.data["time"] = displayed if hold_display else seconds
+        self._update_pacer_progress()
+
     def _advance_charger_timer(self) -> None:
         """Advance the display independently of history reconciliation."""
-        if not self._session_active or self._charger_timer_anchor is None:
+        if (
+            not self._session_active or self._charger_timer_anchor is None
+            or self._charger_timer_stalled
+        ):
             return
         anchor, observed = self._charger_timer_anchor
         estimated = anchor + int(time.monotonic() - observed)

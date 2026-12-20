@@ -292,6 +292,13 @@ virtual clock and simulated Bluetooth replies.
 - Inject isolated timer spikes, backwards sectors and empty pacer samples.
   Confirm that unrelated fields still update, a real correction sticks and
   extrapolated display time never inflates the saved duration.
+- Replay the iO Sense display sequence 20 → 21 → 22 → 20. Delay the idle
+  poll and check that estimates stay paused until native progress or a new
+  run. Cover short duplicate replies, advancing readings and real rollbacks.
+- Deliver a simulated 25-second handle summary 35.64 seconds after idle
+  with a final native reading of 20. Check the 40-second cutoff, five-second
+  gain limit, elapsed time at stop, stale packets, duplicate summaries,
+  intervening runs, retained records and persistence after reload.
 - Resume after 1, 17 or 19.9 seconds with a continuing or reset timer,
   varying reply latency and losing up to one early response. Drop all three
   replies separately to verify that accounting can finish without a new timer.

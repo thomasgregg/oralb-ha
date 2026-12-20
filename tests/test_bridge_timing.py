@@ -483,6 +483,160 @@ def test_issue_70_continuous_run_with_two_advancing_lower_samples(caplog):
     assert "to 18s (last accepted 24s, 22.3s ago)" in caplog.text
 
 
+@pytest.mark.parametrize("idle_delay", [0.926, 3.2])
+def test_repeated_native_timer_corrects_overshoot_and_stops_speculative_ticks(idle_delay):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c.async_start()
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            await read("FF07", b"\x06")
+            # Leave the ticker out of phase with the FF08 replies.
+            await h._advance(0.9)
+            await read("FF08", bytes([0, 20]))
+            await h._advance(1.1)
+            assert c.data["time"] == 21
+            await h._advance(1.958)
+            assert c.data["time"] == 22
+            await read("FF08", bytes([0, 20]))
+            assert c.data["time"] == 20
+            # Even if the idle poll is delayed, don't count the same tail twice.
+            duplicate_delay = 0.2 if idle_delay > 1 else 0
+            if duplicate_delay:
+                await h._advance(duplicate_delay)
+                await read("FF08", bytes([0, 20]))
+            await h._advance(idle_delay - duplicate_delay)
+            assert c.data["time"] == 20
+            c._charger_session_ended()
+            assert c.data["time"] == 20
+            await h._advance(29.022)
+            await h._feed(10, 20, mode=6, protocol=9, connectable=False)
+            assert c.data["state_raw"] == 10
+            await h._feed(2, 0, mode=6, protocol=9, connectable=False)
+            assert c.data["time"] == 0
+            assert [row.duration for row in c.history.rows] == [20]
+            assert c.data["sessions_today"] == 1
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("seconds, spacing", [(20, 0.5), (0, 3)])
+def test_fast_duplicate_or_startup_zero_does_not_suspend_ticks(seconds, spacing):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c._charger_session_started(confirmed=True)
+            for _ in range(2):
+                await c._async_apply_charger_passthrough("FF08", bytes([0, seconds]))
+                await h._advance(spacing)
+            await h._advance(2)
+            assert c.data["time"] > seconds
+    asyncio.run(exercise())
+
+
+def test_stop_during_display_hold_keeps_native_duration():
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c._charger_session_started(confirmed=True)
+            await c._async_apply_charger_passthrough("FF08", bytes([0, 20]))
+            await h._advance(5)
+            await c._async_apply_charger_passthrough("FF08", bytes([0, 23]))
+            assert c.data["time"] == 25
+            c._charger_session_ended()
+            await h._advance(20)
+            assert c.data["last_session_duration"] == 23
+            assert [row.duration for row in c.history.rows] == [23]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_timer_ticks_resume_after_stall_or_new_run(restart):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            await read("FF08", bytes([0, 20]))
+            await h._advance(3)
+            await read("FF08", bytes([0, 20]))
+            if restart:
+                c._charger_session_ended()
+                await h._advance(21)
+                c._charger_session_started(confirmed=True)
+                await h._advance(2)
+                assert c.data["time"] == 2
+            else:
+                await h._advance(2)
+                assert c.data["time"] == 20
+                await read("FF08", bytes([0, 22]))
+                await h._advance(2)
+                assert c.data["time"] == 24
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("native, displayed", [(21, 21), (23, 25), (24, 25), (26, 26)])
+def test_advancing_native_clock_smooths_only_small_display_leads(native, displayed):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            await read("FF08", bytes([0, 20]))
+            await h._advance(5)
+            assert c.data["time"] == 25
+            await read("FF08", bytes([0, native]))
+            assert c.data["time"] == displayed
+            await h._advance(3)
+            assert c.data["time"] == native + 3
+            c._charger_session_ended()
+            await h._advance(20)
+            assert [row.duration for row in c.history.rows] == [native]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("delay, tail, reported, expected", [
+    (35.640, 5.425, 25, 25),  # Observed arrival time, simulated matching payload.
+    (35.640, 5.425, 20, 20),  # Display alone cannot prove the extra five seconds.
+    (35.640, 6.425, 26, 20),  # Plausible elapsed time, over the gain limit.
+    (35.640, 3.425, 25, 20),  # Within the gain limit, past the stop.
+    (40, 5.425, 25, 25),
+    (40.001, 5.425, 25, 20),
+])
+def test_delayed_bridge_summary_requires_evidence_at_stop(delay, tail, reported, expected):
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c.async_start()
+            read = c._async_apply_charger_passthrough
+            c._charger_session_started(confirmed=True)
+            await read("FF07", b"\x06")
+            await read("FF08", bytes([0, 6]))
+            await h._advance(7.786)
+            await read("FF08", bytes([0, 14]))
+            await h._advance(5.334)
+            await read("FF08", bytes([0, 20]))
+            await h._advance(tail)
+            c._charger_session_ended()
+            assert c.data["time"] == 20 + int(tail)
+            await h._advance(20)
+            assert c.data["last_session_duration"] == 20
+            start = c.data["last_session_start"]
+            original = c.history.dump()[0]
+            updates = []
+            c.history.subscribe(lambda: updates.append(c.history.updated_at))
+            await h._advance(delay - 20)
+            for _ in range(2):
+                await h._feed(10, reported, mode=6, protocol=9, connectable=False)
+                assert c.data["state_raw"] == 10
+                assert c.data["last_session_duration"] == expected
+                assert c.data["last_session_start"] == start
+                assert c.data["sessions_today"] == 1
+                assert c.history.dump() == [dict(original, duration=expected)]
+                assert len(updates) == (1 if expected > 20 else 0)
+    asyncio.run(exercise())
+
+
 async def _bridge_stop(h):
     """Model the final native sample and the separate display clock."""
     c = h.c
@@ -537,14 +691,14 @@ def test_unrelated_or_impossible_summary_does_not_change_history(case):
         async with brush() as h:
             c = h.c
             await _bridge_stop(h)
-            await h._advance(31 if case == "expired" else 28)
+            await h._advance(40.001 if case == "expired" else 35.64)
             original = c.history.dump()
             if case in {"docked", "menu", "new_run"}:
                 state = {"docked": 4, "menu": 8, "new_run": 3}[case]
                 c._parse_advertisement(_service_info(state, 0, h.clock.now, mode=6))
             state = 2 if case == "idle" else 10
             seconds = {"shorter": 17, "zero": 0, "jump": 122, "beyond_stop": 23}.get(case, 20)
-            sample = h.clock.now - {"before_stop": 29, "stale": 16}.get(case, 0)
+            sample = h.clock.now - {"before_stop": 36, "stale": 16}.get(case, 0)
             info = _service_info(state, seconds, sample, mode=1 if case == "other_mode" else 6)
             c._parse_advertisement(info, track_session=case != "cached")
             assert c.data["last_session_duration"] == 18
@@ -552,7 +706,7 @@ def test_unrelated_or_impossible_summary_does_not_change_history(case):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("delay", [19.9, 20.1, 28])
+@pytest.mark.parametrize("delay", [19.9, 20.1, 28, 35.64])
 @pytest.mark.parametrize("state", [9, 10])
 def test_summary_either_side_of_grace_persists_once(delay, state):
     from tests.test_session_reconciliation import _brush, _reload

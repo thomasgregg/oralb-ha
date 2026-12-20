@@ -331,12 +331,16 @@ advancing timer readings can still link the fragments and update that same
 session after the final stop. With too few readings, a continuation can
 still appear as two sessions.
 
-With an iO Sense charger, the live timer advances between brush readings.
-Last session uses the last confirmed timer reading, so the two can differ
-by a few seconds. If the handle sends a matching summary after the
-20-second pause window and within 30 seconds of the stop, Oral-B Live can
-add up to five confirmed seconds to the existing session. It keeps the
-original start and count. A saved record from the handle still takes
+With an iO Sense charger, the live timer estimates progress between brush
+readings. If the brush timer is advancing but up to two seconds behind the
+display, the display waits for it to catch up. If the brush repeats the
+same positive reading after two seconds or more, the display returns to
+that value and waits for the brush timer to move again.
+
+Last session uses confirmed readings. After the 20-second pause window,
+the first matching handle summary can add up to five seconds to the same
+session if it arrives within 40 seconds of the stop. The original start
+and count stay the same. A saved record from the handle still takes
 precedence. This check uses existing Bluetooth advertisements.
 
 Reloading the integration while the brush is stopped preserves a completed
