@@ -1283,11 +1283,17 @@ For a list of sessions, use [Get sessions](../README.md#get-completed-sessions).
 | `display_face`, `display_face_source` | Result face and the source that supplied it. Both can be unknown if the result was missed. |
 | `quadrants_covered` | Number of distinct timed sectors observed. A handle record can supply the configured count when observations are missing. This does not measure mouth coverage. |
 | `high_pressure_events`, `low_pressure_events` | Count of times pressure became high or low, or the counts reported by the handle. |
-| `pressure_seconds`, `low_pressure_seconds` | Time spent brushing too hard and too lightly, respectively, in seconds to one decimal place. Without samples or a handle record both are unknown. Passive advertisements cannot distinguish low from normal pressure. |
+| `high_pressure_seconds`, `low_pressure_seconds` | Time spent brushing too hard and too lightly, respectively, in seconds to one decimal place. Without samples or a handle record both are unknown. Passive advertisements cannot distinguish low from normal pressure. |
+| `pressure_seconds` | Compatibility alias for `high_pressure_seconds`. [Toothbrush Card](#toothbrush-card-entity-mapping) reads this name for its recap. It excludes low-pressure time. |
 | `average_pressure_millinewtons`, `maximum_pressure_millinewtons` | Mean and peak force in mN from nonnegative force samples or a handle record. Pressure states alone cannot supply force. |
 | `battery_percent_at_end` | Battery percentage at the end of this session, when known. |
 | `session_id` | Handle's session number, which can be missing on a locally observed session. |
 | `source` | Source of the summary (`advertisement`, `direct_brush`, `charger_bridge` or `retained_session`). The face may come from a different source. |
+
+Use `high_pressure_seconds` in new templates and automations. Both names
+read the same measurement, including `0`, `null` and later corrections.
+On restart, Oral-B Live restores `high_pressure_seconds` first and falls
+back to `pressure_seconds` only if the primary key is absent, as in v0.8.0.
 
 The following readings on **Last session** update independently, even
 before the first session and with their individual sensors disabled.
@@ -1314,7 +1320,7 @@ Each row from `oralb_live.get_sessions` uses its own field names.
 | `started_at` | **Last session** state, expressed as an ISO 8601 timestamp in UTC |
 | `duration` | `duration_seconds` |
 | `routine_length` | `target_duration_seconds` |
-| `pressure_seconds` | `pressure_seconds` on **Last session**. A session with 15 seconds of low pressure and no high pressure returns `0` when measured. Missing pressure data returns `null`. |
+| `pressure_seconds` | `high_pressure_seconds` on **Last session**. A session with 15 seconds of low pressure and no high pressure returns `0` when measured. Missing pressure data returns `null`. |
 
 ### Live readings and device details
 
@@ -1399,7 +1405,7 @@ or the name shown in Home Assistant.
 | Brush-head time left | `refill_brushing_time` → `head_time` (hours of active brushing) |
 | Routine target | `routine_length` (seconds) |
 | Session recap | `last_session` gives the start time. Duration comes from its `duration_seconds` attribute or `last_session_duration`. |
-| High-pressure time | `pressure_seconds` on `last_session` and in the [history response](#session-counts-and-history) |
+| High-pressure time | The card reads `pressure_seconds` in both places. On `last_session` it aliases `high_pressure_seconds`. In the [history response](#session-counts-and-history) it is the only high-pressure field. |
 | Display face | `last_session` attribute `display_face` or the live `smiley` reading |
 | Accent colour | `ring_color` supplies [raw SmartRing LED drive levels](#smartring-led-drive-levels) when no accent is configured. |
 
