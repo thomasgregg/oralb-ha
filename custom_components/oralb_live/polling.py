@@ -5,9 +5,9 @@ from __future__ import annotations
 _STATUS = "BRUSH_STATUS"
 # Prioritize changing values. Recheck mode even after a valid first reply,
 # since the handle can briefly report the previous session's mode.
-# Issue #70 diagnostic beta. Leave the live FF26 slot empty, including
-# when the first sector retry moves it to tick 12. Post-session sync
-# still reads the schedule. Keep the other request positions unchanged.
+# Defer FF26 until after brushing. Early timer resets stopped in #70
+# with this slot left free (tick 6, or 12 after a first sector retry).
+# Preserve the timing of the other requests.
 _STARTUP = (
     "FF08", "FF07", "FF09", _STATUS, "FF05",
     "FF08", None, "FF09", _STATUS, "FF08",
