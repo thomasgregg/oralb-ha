@@ -448,6 +448,59 @@ def test_first_sector_retry_uses_the_existing_slot(latency, first, retry):
     asyncio.run(exercise())
 
 
+def test_issue_70_first_minute_without_live_schedule_read():
+    """Replay the 20 Dec B790 capture alongside independent display ticks."""
+    # Milliseconds since the first run status at 01:01:34.578 UTC.
+    # FF08 is still in minute zero. FF09 carries a zero-based sector and 0006.
+    timers = (
+        (1679, 2), (6695, 7), (10771, 11), (15873, 16), (18890, 19),
+        (21812, 22), (22834, 23), (25767, 26), (27801, 28), (30938, 31),
+        (32983, 33), (36876, 37), (39681, 40), (41818, 42), (44852, 45),
+        (46746, 47), (48682, 49), (52839, 53), (53811, 54), (56935, 57),
+        (58918, 59),
+    )
+    sectors = (
+        (3725, 0), (8807, 0), (11914, 0), (13823, 0), (16843, 0),
+        (20824, 1), (23859, 1), (26830, 1), (29082, 1), (32050, 1),
+        (33894, 1), (38833, 1), (43775, 2), (47821, 2), (49869, 2),
+        (51917, 2), (55026, 2), (57958, 2), (59905, 3),
+    )
+    running = (
+        4445, 9665, 14540, 19700, 24575, 29737,
+        34815, 40492, 45567, 50525, 55602, 60620,
+    )
+    events = [(ms, "FF08", bytes([0, value])) for ms, value in timers]
+    events.extend((ms, "FF09", bytes([sector, 0, 6])) for ms, sector in sectors)
+    events.extend((ms, "FF07", b"\x04") for ms in (2866, 12837, 42805))
+    events.extend((ms, "run", None) for ms in running)
+    events.extend((ms, "tick", None) for ms in range(1000, running[-1], 1000))
+
+    async def exercise():
+        async with brush() as h:
+            c = h.c
+            c._charger_session_started(confirmed=True)
+            start = h.clock.now
+            shown = [c.data["time"]]
+            for ms, event, raw in sorted(events):
+                await h._advance(start + ms / 1000 - h.clock.now)
+                if event == "run":
+                    c._charger_status_polled(running=True)
+                elif raw is not None:
+                    await c._async_apply_charger_passthrough(event, raw)
+                    if event == "FF08":
+                        assert c._bridge_timer.accepted[0] == raw[1]
+                    elif event == "FF09":
+                        assert c.data["sector"] == f"sector_{raw[0] + 1}"
+                if event != "tick":
+                    c._advance_charger_timer()
+                if c.data["time"] != shown[-1]:
+                    shown.append(c.data["time"])
+            assert shown == list(range(61))
+            assert c.data["number_of_sectors"] == 6
+
+    asyncio.run(exercise())
+
+
 def test_issue_70_continuous_run_with_two_advancing_lower_samples(caplog):
     """Replay the 18 Dec FF08 timeline independently of the polling experiment."""
     async def exercise():

@@ -288,6 +288,10 @@ virtual clock and simulated Bluetooth replies.
   reading, accept the advancing lower timer and save one 126-second session.
   This checks the response to the readings. Testing whether the request
   triggers them requires a real handle.
+- Replay the [20 December follow-up](https://github.com/thomasgregg/oralb-ha/issues/70#issuecomment-7910819740)
+  with independent one-second display ticks. Verify all 21 timer readings
+  are accepted, the display advances through every second from 0 to 60,
+  and live sector reports reach sector 4 without a pacer schedule.
 - Check startup and ten repeated polling schedules with and without a
   usable mode, a reconnect and a lost first sector. Check the maximum gaps
   between timer, sector and status requests, including across schedule boundaries.

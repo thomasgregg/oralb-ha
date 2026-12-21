@@ -937,10 +937,15 @@ sector retry is omitted. See [polling.py](../custom_components/oralb_live/pollin
 
 The bridge requests pressure alone in cycle 6 (cycle 12 after an early
 sector retry). It reads the pacer schedule (`FF26`) after brushing.
-The cause of the early timer resets reported in
-[issue #70](https://github.com/thomasgregg/oralb-ha/issues/70) remains
-under investigation. Without a known schedule, live `FF09` readings can still supply sector
+Without a known schedule, live `FF09` readings can still supply sector
 and count, but local interpolation waits for a schedule.
+
+In [issue #70](https://github.com/thomasgregg/oralb-ha/issues/70#issuecomment-7910819740),
+one iO Sense handle showed an early timer drop in all seven sessions on
+v0.7.50. With the live `FF26` read skipped on v0.7.51b1, the reporter saw
+no drops in four sessions. The handle and bridge durations agreed within
+two seconds. Read reliability also improved, so these observations support
+deferring the request without establishing what triggered the resets.
 
 A separate 1 Hz ticker advances the display between brush readings.
 
