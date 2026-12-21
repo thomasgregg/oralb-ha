@@ -789,10 +789,10 @@ class OralBLiveSensor(RestoreSensor):
                     "last_session_low_pressure": last.attributes.get(
                         "low_pressure_events"
                     ),
-                    # Only fall back for pre-0.8.0 states. An explicit None
-                    # or zero in the current attribute takes precedence.
+                    # v0.8.0 saved only the card alias. Preserve an explicit
+                    # zero or None when the primary attribute is present.
                     "last_session_high_pressure_time": last.attributes.get(
-                        "pressure_seconds", last.attributes.get("high_pressure_seconds")
+                        "high_pressure_seconds", last.attributes.get("pressure_seconds")
                     ),
                     "last_session_low_pressure_time": last.attributes.get(
                         "low_pressure_seconds"
@@ -886,6 +886,7 @@ class OralBLiveSensor(RestoreSensor):
             return
         self._attr_native_value = value
         if self.entity_description.key == "last_session":
+            high_pressure_seconds = data.get("last_session_high_pressure_time")
             self._attr_extra_state_attributes = {
                 "duration_seconds": data.get("last_session_duration"),
                 "mode": data.get("last_session_mode"),
@@ -894,8 +895,10 @@ class OralBLiveSensor(RestoreSensor):
                 "quadrants_covered": data.get("last_session_sectors"),
                 "high_pressure_events": data.get("last_session_high_pressure"),
                 "low_pressure_events": data.get("last_session_low_pressure"),
-                "pressure_seconds": data.get("last_session_high_pressure_time"),
+                "high_pressure_seconds": high_pressure_seconds,
                 "low_pressure_seconds": data.get("last_session_low_pressure_time"),
+                # Toothbrush Card reads the same key as get_sessions.
+                "pressure_seconds": high_pressure_seconds,
                 "average_pressure_millinewtons": data.get(
                     "last_session_average_pressure"
                 ),

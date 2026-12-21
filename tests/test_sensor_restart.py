@@ -657,12 +657,14 @@ def test_unrelated_data_leaves_retained_reading_assumed(tmp_path, key, stored, u
     ({"high_pressure_seconds": None}, None),
     ({"high_pressure_seconds": 0}, 0),
     ({"high_pressure_seconds": 15.5}, 15.5),
+    ({"pressure_seconds": None}, None),
     ({"pressure_seconds": 0}, 0),
     ({"pressure_seconds": 15.5}, 15.5),
-    ({"pressure_seconds": 0, "high_pressure_seconds": 15.5}, 0),
-    ({"pressure_seconds": None, "high_pressure_seconds": 15.5}, None),
+    ({"high_pressure_seconds": 0, "pressure_seconds": 15.5}, 0),
+    ({"high_pressure_seconds": None, "pressure_seconds": 15.5}, None),
+    ({"high_pressure_seconds": 15.5, "pressure_seconds": 0}, 15.5),
 ])
-def test_last_session_restores_pressure_under_one_name(tmp_path, attributes, expected):
+def test_last_session_restores_high_pressure_and_card_alias(tmp_path, attributes, expected):
     async def exercise():
         await _previous_run(
             tmp_path, "last_session", "2026-12-01T10:00:00+00:00",
@@ -673,9 +675,9 @@ def test_last_session_restores_pressure_under_one_name(tmp_path, attributes, exp
             brush = _brush(await _home(tmp_path))
             summary = await _add(brush, "last_session")
             restored = _state(summary).attributes
+            assert restored["high_pressure_seconds"] == expected
             assert restored["pressure_seconds"] == expected
             assert restored["low_pressure_seconds"] == 7.5
-            assert "high_pressure_seconds" not in restored
             await restore_state.RestoreStateData.async_save_persistent_states(brush.hass)
 
     asyncio.run(exercise())

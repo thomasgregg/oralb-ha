@@ -212,9 +212,9 @@ target. If nothing matches, `sessions` is an empty list.
 }
 ```
 
-All three durations are in seconds. As on **Last session**, `pressure_seconds`
-counts only time spent brushing too hard. A value of `null` means unknown.
-A measured zero stays zero.
+All three durations are in seconds. The action returns high-pressure time
+as `pressure_seconds`. This matches `high_pressure_seconds` on **Last session**
+for the same session. A value of `null` means unknown. A measured zero stays zero.
 
 For automatic refresh, watch both the **Session history** sensor's count
 and its `updated_at` attribute. A corrected duration changes the timestamp
@@ -333,14 +333,16 @@ used as a local fallback when a current reading is unavailable. Percentages
 are reported by the brush; Oral-B Live does not smooth drops or rebounds.
 
 For automations, read `duration_seconds` and `mode` from **Last session**.
-Use `pressure_seconds` for time spent brushing too hard and
+Use `high_pressure_seconds` for time spent brushing too hard and
 `low_pressure_seconds` for time spent brushing too lightly. See the
 [full session attributes](docs/protocol.md#last-session) for pressure
 events, force, pacer intervals and battery level at the end of the session.
 
-**Upgrading from v0.7.x or earlier?** Replace `high_pressure_seconds`
-with `pressure_seconds` in templates, automations and custom dashboards that
-read **Last session**. Your entity ID and stored session history stay the same.
+**Why are there two names for high-pressure time?** [Toothbrush Card](#toothbrush-card)
+reads `pressure_seconds` for its recap. Oral-B Live exposes that name as
+an alias of `high_pressure_seconds` on **Last session**. Both always show
+the same value, so use only one in calculations. Existing templates using
+either name continue to work.
 
 A later handle report can add a `session_id` and change `source` to
 `retained_session` without creating another session.
