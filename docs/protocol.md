@@ -1283,7 +1283,7 @@ For a list of sessions, use [Get sessions](../README.md#get-completed-sessions).
 | `display_face`, `display_face_source` | Result face and the source that supplied it. Both can be unknown if the result was missed. |
 | `quadrants_covered` | Number of distinct timed sectors observed. A handle record can supply the configured count when observations are missing. This does not measure mouth coverage. |
 | `high_pressure_events`, `low_pressure_events` | Count of times pressure became high or low, or the counts reported by the handle. |
-| `high_pressure_seconds`, `low_pressure_seconds` | Time in each pressure state in seconds, to tenths. Without samples or a handle record both are unknown. Passive advertisements cannot distinguish low from normal pressure. |
+| `pressure_seconds`, `low_pressure_seconds` | Time spent brushing too hard and too lightly, respectively, in seconds to one decimal place. Without samples or a handle record both are unknown. Passive advertisements cannot distinguish low from normal pressure. |
 | `average_pressure_millinewtons`, `maximum_pressure_millinewtons` | Mean and peak force in mN from nonnegative force samples or a handle record. Pressure states alone cannot supply force. |
 | `battery_percent_at_end` | Battery percentage at the end of this session, when known. |
 | `session_id` | Handle's session number, which can be missing on a locally observed session. |
@@ -1314,7 +1314,7 @@ Each row from `oralb_live.get_sessions` uses its own field names.
 | `started_at` | **Last session** state, expressed as an ISO 8601 timestamp in UTC |
 | `duration` | `duration_seconds` |
 | `routine_length` | `target_duration_seconds` |
-| `pressure_seconds` | `high_pressure_seconds` only. A session with 15 seconds of low pressure and no high pressure returns `0` when measured. Missing pressure data returns `null`. |
+| `pressure_seconds` | `pressure_seconds` on **Last session**. A session with 15 seconds of low pressure and no high pressure returns `0` when measured. Missing pressure data returns `null`. |
 
 ### Live readings and device details
 
@@ -1399,14 +1399,14 @@ or the name shown in Home Assistant.
 | Brush-head time left | `refill_brushing_time` → `head_time` (hours of active brushing) |
 | Routine target | `routine_length` (seconds) |
 | Session recap | `last_session` gives the start time. Duration comes from its `duration_seconds` attribute or `last_session_duration`. |
+| High-pressure time | `pressure_seconds` on `last_session` and in the [history response](#session-counts-and-history) |
 | Display face | `last_session` attribute `display_face` or the live `smiley` reading |
 | Accent colour | `ring_color` supplies [raw SmartRing LED drive levels](#smartring-led-drive-levels) when no accent is configured. |
 
 For a recap, read `mode`, `target_duration_seconds`, `session_id` and
-`source` from [Last session](#last-session) when available. Read
-`high_pressure_seconds` there and `pressure_seconds` in the
-[history response](#session-counts-and-history). Looking up the history
-field name on the sensor will miss even a measured zero.
+`source` from [Last session](#last-session) when available. A late
+handle report can correct `pressure_seconds` on the same session. Treat
+`0` as a measured value and `null` as unknown.
 
 For a stalled highlight, compare `sector_raw` on **Pacer sector** with
 `sector_times_seconds` on **Pacer sector count**. Include the card version,

@@ -652,6 +652,35 @@ def test_unrelated_data_leaves_retained_reading_assumed(tmp_path, key, stored, u
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize(("attributes", "expected"), [
+    ({}, None),
+    ({"high_pressure_seconds": None}, None),
+    ({"high_pressure_seconds": 0}, 0),
+    ({"high_pressure_seconds": 15.5}, 15.5),
+    ({"pressure_seconds": 0}, 0),
+    ({"pressure_seconds": 15.5}, 15.5),
+    ({"pressure_seconds": 0, "high_pressure_seconds": 15.5}, 0),
+    ({"pressure_seconds": None, "high_pressure_seconds": 15.5}, None),
+])
+def test_last_session_restores_pressure_under_one_name(tmp_path, attributes, expected):
+    async def exercise():
+        await _previous_run(
+            tmp_path, "last_session", "2026-12-01T10:00:00+00:00",
+            duration_seconds=121, low_pressure_seconds=7.5, **attributes,
+        )
+        # Check both the upgrade and the next restart with the new state.
+        for _ in range(2):
+            brush = _brush(await _home(tmp_path))
+            summary = await _add(brush, "last_session")
+            restored = _state(summary).attributes
+            assert restored["pressure_seconds"] == expected
+            assert restored["low_pressure_seconds"] == 7.5
+            assert "high_pressure_seconds" not in restored
+            await restore_state.RestoreStateData.async_save_persistent_states(brush.hass)
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("duration_first", (True, False))
 def test_timestamped_session_duration_wins_independent_of_restore_order(tmp_path, duration_first):
     async def exercise():

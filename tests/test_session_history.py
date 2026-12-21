@@ -102,7 +102,8 @@ def _assert_pressure(h, high, low):
     with patch.object(entity, "async_write_ha_state"):
         entity._handle_update(h.c.data)
     attrs = entity.extra_state_attributes
-    assert attrs["high_pressure_seconds"] == high
+    assert attrs["pressure_seconds"] == high
+    assert "high_pressure_seconds" not in attrs
     assert attrs["low_pressure_seconds"] == low
     [row] = h.c.history.sessions(h.clock.utcnow(), None, None)
     assert row["pressure_seconds"] == high
