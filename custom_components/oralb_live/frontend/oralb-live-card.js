@@ -488,6 +488,18 @@ function resolveEntities(hass, deviceId) {
   return ids;
 }
 
+/** Suggest only the handle that owns the selected sensor, even while it sleeps. */
+function getEntitySuggestion(hass, entityId) {
+  const entry = hass.entities?.[entityId];
+  if (entry?.platform !== DOMAIN || !entityId.startsWith("sensor.") || !hass.states[entityId]) return null;
+  const deviceId = entry.device_id;
+  if (!deviceId || !hass.devices?.[deviceId]) return null;
+  // A charger's via_device_id can point to a handle. Only match the device itself.
+  const brushState = resolveEntities(hass, deviceId).toothbrush_state;
+  if (!brushState || !hass.states[brushState]) return null;
+  return { config: { type: `custom:${CARD_TYPE}`, device_id: deviceId } };
+}
+
 /** The selected handle. An iO Sense charger leads to the handle it belongs to. */
 function resolveDevice(hass, deviceId) {
   const device = hass.devices?.[deviceId];
@@ -1478,6 +1490,7 @@ function register() {
       description: translate(browser, "card_description"),
       preview: true,
       documentationURL: DOCS_URL,
+      getEntitySuggestion,
     });
   }
 }

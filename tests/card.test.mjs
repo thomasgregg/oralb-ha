@@ -254,3 +254,47 @@ test("history markup is reused on timer ticks but refreshed on a period or day c
   assert.match(c._history(), /class="rows"/);
   assert.equal(markup.mock.callCount(), 3);
 });
+
+test("By entity suggests the selected handle, including renamed and sleeping sensors", async (t) => {
+  // Exercise the entry Home Assistant receives, not a separately exported helper.
+  const registry = new Map([["home-assistant", class {}]]);
+  globalThis.window = { customElements: {
+    get: (name) => registry.get(name),
+    define: (name, value) => registry.set(name, value),
+  } };
+  t.after(() => { delete globalThis.window; });
+  await import("../custom_components/oralb_live/frontend/oralb-live-card.js?picker");
+  const { getEntitySuggestion } = window.customCards.find((entry) => entry.type === "oralb-live-card");
+  const hass = {
+    devices: { first: { id: "first" }, second: { id: "second" },
+      charger: { id: "charger", via_device_id: "second" } },
+    entities: {}, states: {},
+  };
+  const add = (entity_id, device_id, translation_key, platform = "oralb_live") => {
+    hass.entities[entity_id] = { entity_id, device_id, translation_key, platform };
+    hass.states[entity_id] = state("unavailable");
+  };
+  add("sensor.first", "first", "toothbrush_state");
+  add("sensor.renamed", "second", "toothbrush_state");
+  const expected = (device_id) => ({ config: { type: "custom:oralb-live-card", device_id } });
+  assert.deepEqual(getEntitySuggestion(hass, "sensor.first"), expected("first"));
+  assert.deepEqual(getEntitySuggestion(hass, "sensor.renamed"), expected("second"));
+  for (const key of ["battery", "brushing_time", "pressure", "mode", "last_session", "session_history"]) {
+    add("sensor.custom_name", "second", key);
+    assert.deepEqual(getEntitySuggestion(hass, "sensor.custom_name"), expected("second"));
+  }
+
+  add("update.oralb_live", "second", "update");
+  add("sensor.unrelated", "second", "battery", "other");
+  add("sensor.dock", "charger", "charger_state");
+  add("sensor.no_device", null, "battery");
+  add("sensor.deleted", "gone", "toothbrush_state");
+  for (const id of ["update.oralb_live", "sensor.unrelated", "sensor.dock", "sensor.no_device",
+    "sensor.deleted", "sensor.missing"]) {
+    assert.equal(getEntitySuggestion(hass, id), null, id);
+  }
+  delete hass.states["sensor.renamed"];
+  assert.equal(getEntitySuggestion(hass, "sensor.custom_name"), null);
+  delete hass.entities["sensor.renamed"];
+  assert.equal(getEntitySuggestion(hass, "sensor.custom_name"), null);
+});

@@ -473,10 +473,13 @@ Oral-B Live ships with a built-in dashboard card styled with Home Assistant's
 native design tokens. It registers automatically with the frontend, requiring
 no separate download or manual dashboard resource.
 
-1. After installing or updating Oral-B Live and restarting Home Assistant,
-   reload your browser.
-2. Edit your dashboard, add **Oral-B Live**, and select the Oral-B Live
-   **toothbrush** device, even when connecting through iO Sense.
+After installing or updating Oral-B Live, restart Home Assistant and refresh
+your browser. Open **Edit dashboard → Add card** and choose either method.
+
+- **By entity** — Select a toothbrush sensor such as **Battery** or **Last session**, then choose **Oral-B Live** under community suggestions. The card selects the matching toothbrush automatically.
+- **By card** — Search for **Oral-B Live** and select the toothbrush, even when connecting through iO Sense.
+
+The Marketplace update entity and charger sensors do not suggest this card.
 
 - **Live brushing**: the radial timer segments according to your handle's
   pacer schedule, with a live pressure indicator underneath.
