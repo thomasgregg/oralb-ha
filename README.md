@@ -13,15 +13,7 @@ charger status. No Oral-B account or cloud connection is required.
 [Check compatibility](#protocol-and-hardware-compatibility) · [Install](#installation) · [Configure](#configuration) · [View session history](#get-completed-sessions)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/thomasgregg/oralb-ha/main/docs/images/toothbrush-device.png" alt="Oral-B Live toothbrush device page in Home Assistant" width="900">
-  <br>
-  <sub>Toothbrush entities and session activity</sub>
-</p>
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/thomasgregg/oralb-ha/main/docs/images/io-sense-charger-device.png" alt="Oral-B Live iO Sense charger device page in Home Assistant" width="900">
-  <br>
-  <sub>iO Sense charger entities and diagnostics</sub>
+  <img src="docs/images/hero.webp" alt="Home Assistant device pages for the iO Sense charger and toothbrush beside the Oral-B Live card showing the brushing timer, pressure and seven days of sessions" width="100%">
 </p>
 
 ## Contents
