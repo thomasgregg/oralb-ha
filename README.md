@@ -285,8 +285,10 @@ device_id: <your_toothbrush_device_id>
 
 ### Toothbrush Card
 
-[Toothbrush Card](https://github.com/mtheli/toothbrush-card) by
-[@mtheli](https://github.com/mtheli) is the better choice if you use multiple
+Thank you, [@mtheli](https://github.com/mtheli), for continually improving
+Toothbrush Card and for all your contributions to Oral-B Live!
+
+[Toothbrush Card](https://github.com/mtheli/toothbrush-card) is the better choice if you use multiple
 toothbrush integrations or want more features and layout options. It works
 with Oral-B Live, Home Assistant’s built-in Oral-B integration, Philips
 Sonicare, Xiaomi, Laifen, quip and Oclean.
