@@ -10,3 +10,6 @@ iosense-probe-*.json
 
 # Local reverse-engineering validation assets. These are never distributable.
 custom_components/oralb_live/models/
+
+# Local card preview page and SVG export tooling.
+tools/card-demo/

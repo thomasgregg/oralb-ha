@@ -351,3 +351,18 @@ Run `python -m pytest -q tests/test_session_boundaries.py tests/test_sensor_rest
   session timestamp, duration and count with and without a menu wake.
 - Join up to 135 seconds into a session. Replay its retained record twice
   and check local date changes in UTC, Berlin and New York.
+
+## Oral-B Live card
+
+```bash
+node --test tests/card.test.mjs
+.venv-test/bin/python -m pytest tests/test_card.py -q
+```
+
+The Node suite requires Node.js 22 or newer with no external packages. It
+covers locale string and placeholder parity, duration unit conversion, pacer
+interval resolution, time-zone day boundaries (including DST transitions),
+device and entity resolution, and HTML escaping. The Python tests verify
+idempotent static-path and frontend registration, graceful degradation when
+`http`, `frontend`, or the bundle file is unavailable, and alignment between
+the card's `translation_key` lookups and the integration's sensor definitions.
