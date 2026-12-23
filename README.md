@@ -227,8 +227,8 @@ of [local history](#session-history-and-actions) without Home Assistant Recorder
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/card/wall-dark.svg">
-    <img src="docs/images/card/wall-light.svg" alt="Oral-B Live card in full and compact layouts showing live brushing, high pressure feedback, and 30-day session history" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/card/gallery-dark.webp">
+    <img src="docs/images/card/gallery-light.webp" alt="Oral-B Live showing live brushing, a high-pressure warning and the last session with 30-day history, above three Compact views for brushing, idle and charging" width="100%">
   </picture>
 </p>
 
