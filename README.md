@@ -291,7 +291,7 @@ with Oral-B Live, Home Assistant’s built-in Oral-B integration, Philips
 Sonicare, Xiaomi, Laifen, quip and Oclean.
 
 <p align="center">
-  <img src="docs/images/toothbrush-card-gallery.webp" width="100%" alt="Toothbrush Card showing the live pacer on Oral-B iO, weekly brushing history and daily progress rings on Philips Sonicare">
+  <img src="docs/images/toothbrush-card-gallery.webp" width="100%" alt="Toothbrush Card showing the live pacer, high pressure and a completed session above weekly history, daily rings and a compact timer on Oral-B iO and Philips Sonicare">
 </p>
 
 Follow the pacer on a mouth diagram, track morning and evening streaks

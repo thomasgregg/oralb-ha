@@ -1,7 +1,8 @@
 Toothbrush Card screenshots in toothbrush-card-gallery.webp
 
 Source: https://github.com/mtheli/toothbrush-card/tree/f6a32c43ed554fff3452e21c041c7a5e4c81ab15/screenshots
-Files: IntegrationOralB.png, WeekView.png and TodayView.png
+Files: IntegrationOralB.png, SonicarePressureHigh.png, RecapOralB.png,
+       WeekView.png, TodayView.png and CompactRunning.png
 
 MIT License
 
