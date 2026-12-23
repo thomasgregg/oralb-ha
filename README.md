@@ -285,9 +285,6 @@ device_id: <your_toothbrush_device_id>
 
 ### Toothbrush Card
 
-Thank you, [@mtheli](https://github.com/mtheli), for continually improving
-Toothbrush Card and for all your contributions to Oral-B Live!
-
 [Toothbrush Card](https://github.com/mtheli/toothbrush-card) is the better choice if you use multiple
 toothbrush integrations or want more features and layout options. It works
 with Oral-B Live, Home Assistant’s built-in Oral-B integration, Philips
@@ -312,6 +309,9 @@ for layout and display options.
 
 The built-in card shows each saved session separately. [Toothbrush Card](https://github.com/mtheli/toothbrush-card#while-nobody-brushes)
 can group nearby sessions and count late-night brushing toward the previous evening.
+
+Thank you, [@mtheli](https://github.com/mtheli), for continually improving
+Toothbrush Card and for all your contributions to Oral-B Live!
 
 ### Home Assistant tiles and history graph
 
