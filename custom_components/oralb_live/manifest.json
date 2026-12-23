@@ -1,6 +1,7 @@
 {
   "domain": "oralb_live",
   "name": "Oral-B Live",
+  "after_dependencies": ["frontend", "http"],
   "bluetooth": [
     {
       "manufacturer_id": 220,
