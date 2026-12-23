@@ -2764,7 +2764,7 @@ class OralBLiveCoordinator:
             self.data["sector_timer"] = None
             self._pacer_anchor = None
 
-        if not self._is_pressure_active_state(raw):
+        if not self.is_brushing(raw):
             # Pressure is transient contact feedback, not a retained handle
             # property. Clear it after session accounting has consumed the
             # final sample so an untouched brush never reports a brushing
@@ -2802,8 +2802,8 @@ class OralBLiveCoordinator:
 
         return session_recorded
 
-    def _is_pressure_active_state(self, raw: int | None = None) -> bool:
-        """Return whether pressure is meaningful in the current brush state."""
+    def is_brushing(self, raw: int | None = None) -> bool:
+        """Return whether the brush state supports live timer and pressure feedback."""
         state_raw = self.data.get("state_raw") if raw is None else raw
         if state_raw == RUNNING_STATE:
             return True
@@ -3976,7 +3976,7 @@ class OralBLiveCoordinator:
             return
         if source:
             self.data["data_source"] = source
-        if not self._is_pressure_active_state():
+        if not self.is_brushing():
             self._clear_pressure()
             return
         raw = bytes(payload)
@@ -3994,7 +3994,7 @@ class OralBLiveCoordinator:
 
     def _apply_advertisement_pressure(self, status: int, *, current: bool) -> None:
         """Apply active contact feedback from advertisement status byte 4."""
-        if not current or not self._is_pressure_active_state():
+        if not current or not self.is_brushing():
             self._clear_pressure()
             return
         self.data["pressure"] = decode_advertisement_pressure(status)

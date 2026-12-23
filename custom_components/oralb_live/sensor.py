@@ -942,6 +942,7 @@ class OralBLiveSensor(RestoreSensor):
                         ),
                     )
             self._attr_extra_state_attributes = {
+                "brushing_active": self.coordinator.is_brushing(),
                 "live_connection": data.get("live"),
                 "connection_mode": data.get("connection_mode"),
                 "data_source": data.get("data_source"),

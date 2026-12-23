@@ -351,3 +351,35 @@ Run `python -m pytest -q tests/test_session_boundaries.py tests/test_sensor_rest
   session timestamp, duration and count with and without a menu wake.
 - Join up to 135 seconds into a session. Replay its retained record twice
   and check local date changes in UTC, Berlin and New York.
+
+## Oral-B Live card
+
+```bash
+node --test tests/card.test.mjs
+.venv-test/bin/python -m pytest tests/test_card.py -q
+```
+
+The Node suite requires Node.js 22 or newer with no external packages. It
+covers locale string and placeholder parity, duration unit conversion, pacer
+interval resolution, time-zone day boundaries (including DST transitions),
+device and entity resolution, and HTML escaping. Lifecycle tests use mock
+clocks and service responses to exercise multi-brush switching, stale replies,
+retries, delayed summaries, dashboard navigation and history updates.
+Regression cases cover reconnects on the same connection, interrupted
+requests, reattaching a card 50 times, disabled summary sensors, missing
+timers, assumed pressure and the German pressure labels. The Chrome test
+also checks the day navigation targets, both ends of the chart, actual zero
+versus unavailable time, and recovery when a missing sensor returns.
+The picker test checks the registered suggestion with two handles, renamed
+and unavailable sensors, unrelated entities, an update entity and a linked charger.
+On GitHub Actions, a headless Chrome test renders the card at widths from
+150 to 540 pixels in all five languages and checks dial labels, history,
+automatic and fixed heights, alerts, offline states and the compact timer.
+It switches between layouts, expands a day, hides and restores history, and
+checks the editor's fit action for current and legacy dashboard options. Set `CHROME_BIN` to your Chrome executable
+to include this check locally.
+The Python tests verify idempotent static-path and frontend registration, graceful degradation when
+`http`, `frontend`, or the bundle file is unavailable, and alignment between
+the card's `translation_key` lookups and the integration's sensor definitions.
+They also cover registration failures and a simulated passive session that
+stays in the selection menu while the timer advances.

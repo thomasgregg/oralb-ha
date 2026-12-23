@@ -62,6 +62,16 @@ flowchart TD
 
 ### Which source controls the brush?
 
+Oral-B Live can change sources within the configured connection mode
+without changing entity IDs. Check `data_source` on **Toothbrush state**
+to identify the current source.
+
+| Data source | Where the reading came from |
+| --- | --- |
+| `charger_bridge` | A paired iO Sense charger, including readings it forwards from the handle |
+| `direct_brush` | A direct Bluetooth connection to the handle |
+| `advertisement` | A Bluetooth broadcast from the handle |
+
 | Path | When it can supply data | What it can update |
 | --- | --- | --- |
 | Handle advertisement | Both modes, including during provisional charger checks | Fresh frames can start or end sessions. Cached setup frames seed values only. While a live connection owns the brush state, advertisements still update identity and signal strength. |
@@ -1331,10 +1341,12 @@ Each row from `oralb_live.get_sessions` uses its own field names.
 
 After a restart, **Mode**, **Pacer sector count**, **Target duration** and
 **Battery time remaining** can show [assumed values](#what-survives-a-reload)
-until the handle confirms or clears them.
+until the handle confirms or clears them. A new battery percentage alone
+does not confirm the remaining runtime.
 
 | Sensor | Attributes | Meaning and availability |
 | --- | --- | --- |
+| Toothbrush state | `brushing_active` | Live timer and pressure feedback apply while running, including a confirmed passive session in `selection_menu`. Ignore retained values marked `assumed_state`. |
 | Toothbrush state | `connection_mode`, `live_connection`, `data_source` | Configured mode (`live` or `charger_priority`), live connection flag and source of the current data. |
 | Toothbrush state | `charger_address`, `charger_bridge_latency_ms`, `rssi` | Matched charger address, bridge latency in ms when available and brush signal strength in dBm. |
 | Toothbrush state | `state_raw`, `mode_raw` | Numeric state and mode codes. |
@@ -1388,6 +1400,25 @@ as they become available. The charger and handle have separate devices.
 | `tests/test_protocol.py` | captured-packet regression tests with no Home Assistant dependency |
 | `tools/iosense_probe.py` | standalone read-only advertisement, GATT and identity capture |
 | `tools/iosense_night_light.py` | guarded maintainer-only tester for two audited charger settings |
+
+### Oral-B Live card
+
+The [built-in card](../README.md#oral-b-live-card) uses the selected
+toothbrush’s entities in either connection mode. **Compact** replaces
+the battery level with elapsed time during brushing. **Full** shows the
+timer separately and uses **Last session** for the recap.
+
+Between sessions, **Full** shows two reminders when the readings are available.
+
+- **Low battery** appears at 20% or less unless the brush is charging.
+- **Brush head replacement** appears with seven days or less remaining.
+  On supported handles, enable **Brush head remaining** on the toothbrush
+  device. This sensor is disabled by default.
+
+The history chart reads [stored sessions](#stored-session-history).
+An outlined bar marks a session shorter than its recorded target.
+When the target is unknown, the card shows the duration without rating
+the session. Switching to **Compact** preserves the history settings.
 
 ### Toothbrush Card entity mapping
 

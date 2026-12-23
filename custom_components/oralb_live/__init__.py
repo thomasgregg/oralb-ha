@@ -7,6 +7,7 @@ from homeassistant.const import CONF_ADDRESS, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.typing import ConfigType
 
+from .card import async_register_card
 from .const import CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE, DOMAIN
 from .coordinator import OralBLiveCoordinator, session_store
 from .services import async_register_services
@@ -15,8 +16,9 @@ PLATFORMS: list[Platform] = [Platform.SENSOR]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register actions once, independently of the number of handles."""
+    """Register actions and the card once, independently of the number of handles."""
     async_register_services(hass)
+    await async_register_card(hass)
     return True
 
 
