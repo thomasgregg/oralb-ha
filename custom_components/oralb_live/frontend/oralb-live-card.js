@@ -642,7 +642,7 @@ function dialMarkup(times) {
 
 const STYLES = `
   :host {
-    display: block;
+    display: block; min-width: 0; min-height: 0; height: 100%;
     --accent: var(--primary-color);
     --radius: var(--ha-card-features-border-radius, var(--ha-border-radius-lg, 12px));
     --neutral: var(--disabled-color, #bdbdbd);
@@ -650,7 +650,7 @@ const STYLES = `
     --warning: var(--warning-color, #ffa600);
     --success: var(--success-color, #43a047);
   }
-  ha-card { height: 100%; overflow: hidden; container-type: inline-size; }
+  ha-card { display: block; box-sizing: border-box; height: 100%; overflow: auto; container-type: inline-size; }
   .card {
     --tile-color: var(--state-inactive-color, #9e9e9e);
     --dial-color: var(--accent);
@@ -658,6 +658,7 @@ const STYLES = `
     font-family: var(--ha-font-family-body, Roboto, Noto, sans-serif);
     font-size: var(--ha-font-size-m, 14px);
     color: var(--primary-text-color);
+    overflow-wrap: anywhere;
     -webkit-font-smoothing: antialiased;
   }
   .card.live { --tile-color: var(--accent); }
@@ -689,13 +690,13 @@ const STYLES = `
 
   /* Chips, a lighter ha-badge */
   .chip {
-    display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px 0 8px; box-sizing: border-box; flex: none;
+    display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; padding: 0 10px 0 8px; box-sizing: border-box; flex: none;
     border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color, #e0e0e0));
     border-radius: var(--ha-badge-border-radius, 18px);
     font-size: var(--ha-font-size-s, 12px); font-weight: var(--ha-font-weight-medium, 500); letter-spacing: 0.1px;
     --mdc-icon-size: 18px;
   }
-  .chip ha-icon { color: var(--chip-color, var(--secondary-text-color)); }
+  .chip ha-icon { flex: none; color: var(--chip-color, var(--secondary-text-color)); }
   .chip .label { color: var(--secondary-text-color); font-weight: var(--ha-font-weight-normal, 400); }
   .chip:hover { background: color-mix(in srgb, var(--neutral) 20%, transparent); }
   .chip:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
@@ -723,6 +724,7 @@ const STYLES = `
   .dial .fill { stroke: var(--dial-color); stroke-dasharray: 0 200; opacity: 0; transition: stroke-dasharray 1s linear, stroke 180ms ease-in-out; }
   .dial-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 6% 18% 0; box-sizing: border-box; }
   .dial-label { font-size: var(--ha-font-size-s, 12px); line-height: 16px; letter-spacing: 0.4px; color: var(--secondary-text-color); }
+  .dial-center { display: flex; flex-direction: column; align-items: center; }
   .dial-value { font-size: var(--ha-font-size-5xl, 40px); line-height: var(--ha-line-height-condensed, 1.2); font-variant-numeric: tabular-nums; }
   .dial-target { font-weight: var(--ha-font-weight-medium, 500); line-height: 20px; }
   .dial-note { font-size: var(--ha-font-size-s, 12px); line-height: 16px; letter-spacing: 0.4px; color: var(--secondary-text-color); }
@@ -731,7 +733,7 @@ const STYLES = `
 
   /* Metrics of the last session, and live pressure in the same place */
   .metrics { display: flex; gap: var(--ha-space-2, 8px); }
-  .metric { position: relative; flex: 1 1 0; min-width: max-content; min-height: 52px; box-sizing: border-box; padding: 8px 12px; border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; justify-content: center; }
+  .metric { position: relative; flex: 1 1 0; min-width: 0; min-height: 52px; box-sizing: border-box; padding: 8px 12px; border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; justify-content: center; }
   .metric::before { content: ""; position: absolute; inset: 0; background: var(--neutral); opacity: 0.2; transition: opacity 180ms ease-in-out; }
   .metric:hover::before { opacity: 0.3; }
   .metric:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
@@ -751,12 +753,12 @@ const STYLES = `
 
   /* History */
   .history { display: flex; flex-direction: column; gap: var(--ha-space-3, 12px); padding: 0 var(--ha-space-4, 16px) var(--ha-space-4, 16px); }
-  .history-head { display: flex; align-items: center; gap: var(--ha-space-3, 12px); }
-  .history-head > :first-child { flex: 1; min-width: 0; }
-  .history-head .secondary { white-space: normal; }
-  .segmented { position: relative; flex: none; display: flex; gap: 2px; padding: 3px; height: 36px; box-sizing: border-box; border-radius: var(--radius); }
+  .history-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ha-space-3, 12px); }
+  .history-head > :first-child { flex: 1 1 9rem; min-width: 0; }
+  .history-head .primary, .history-head .secondary, .metric .secondary { white-space: normal; }
+  .segmented { position: relative; flex: none; display: flex; gap: 2px; padding: 3px; min-height: 36px; max-width: 100%; box-sizing: border-box; border-radius: var(--radius); }
   .segmented::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--neutral); opacity: 0.2; }
-  .option { position: relative; padding: 0 10px; border-radius: calc(var(--radius) - 3px); font-size: var(--ha-font-size-s, 12px); font-weight: var(--ha-font-weight-medium, 500); }
+  .option { position: relative; text-align: center; min-width: 0; padding: 0 10px; border-radius: calc(var(--radius) - 3px); font-size: var(--ha-font-size-s, 12px); font-weight: var(--ha-font-weight-medium, 500); }
   .option::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--accent); opacity: 0; transition: opacity 80ms ease-in-out; }
   .option:hover::before { opacity: 0.2; }
   .option[aria-pressed="true"] { color: var(--text-primary-color, #fff); }
@@ -782,6 +784,7 @@ const STYLES = `
   .row { display: flex; align-items: center; gap: var(--ha-space-3, 12px); min-height: 40px; --mdc-icon-size: 20px; }
   .row ha-icon { color: var(--secondary-text-color); }
   .row.complete ha-icon { color: var(--success); }
+  .row .secondary { white-space: normal; }
   .row .info { flex: 1; min-width: 0; }
   .row .value { font-variant-numeric: tabular-nums; }
   .message { padding: var(--ha-space-3, 12px) 0; text-align: center; color: var(--secondary-text-color); font-size: var(--ha-font-size-s, 12px); }
@@ -792,6 +795,41 @@ const STYLES = `
   .line span::before { content: ""; position: absolute; inset: 0; background: var(--neutral); opacity: 0.3; }
   .line i { position: absolute; inset-block: 0; inset-inline-start: 0; border-radius: inherit; background: var(--dial-color); transition: width 1s linear; }
 
+  /* Fit the compact tile, including the pacer, in one Sections row. */
+  .compact .header { min-height: 46px; }
+  .compact .line { padding-bottom: 4px; }
+  .compact .line span { height: 4px; }
+
+  @container (max-width: 300px) {
+    .day-label { font-size: 0; }
+    .day-label::before { content: attr(data-short); font-size: var(--ha-font-size-xs, 10px); }
+    .month .day-label { font-size: 0; }
+    .header .tile-icon { display: none; }
+    .segmented { width: 100%; }
+    .option { flex: 1; padding-inline: var(--ha-space-1, 4px); }
+  }
+  @container (max-width: 260px) {
+    /* Only the timer and goal share the SVG's grid cell. Let captions wrap outside. */
+    .dial { display: grid; grid-template-columns: minmax(0, 1fr); text-align: center; }
+    .dial-text { display: contents; }
+    .dial [data-part="dial"], .dial-center { grid-area: 2 / 1; align-self: center; }
+    .dial-label, .dial-empty { grid-area: 1 / 1; margin-bottom: var(--ha-space-1, 4px); }
+    .dial-note { grid-area: 3 / 1; margin-top: var(--ha-space-1, 4px); }
+    .dial-value { font-size: min(var(--ha-font-size-5xl, 40px), 15cqi); }
+    .dial-target { font-size: min(var(--ha-font-size-m, 14px), 8cqi); }
+    .card:not(.compact) .header { flex-wrap: wrap; padding-block: var(--ha-space-3, 12px); }
+    .card:not(.compact) .tile { flex-basis: 100%; }
+    .card:not(.compact) .tile-icon { display: flex; }
+    .card:not(.compact) .tile-info > span { white-space: normal; }
+    .header .chip { margin-inline-start: var(--ha-space-3, 12px); }
+    .compact .chip { margin: 0; padding-inline: var(--ha-space-1, 4px); }
+    .compact .chip ha-icon { display: none; }
+    .metric { padding-inline: var(--ha-space-1, 4px); text-align: center; }
+    .row { gap: var(--ha-space-1, 4px); align-items: baseline; }
+    .row ha-icon { display: none; }
+    .row .primary { white-space: normal; }
+    .chips .chip { flex-wrap: wrap; justify-content: center; padding-block: var(--ha-space-1, 4px); }
+  }
   @container (max-width: 409px) {
     .metrics { flex-wrap: wrap; }
     .metric.wide { flex-basis: 100%; }
@@ -881,8 +919,8 @@ class OralBLiveCard extends HTMLElement {
 
   getGridOptions() {
     return this._config?.layout === "compact"
-      ? { columns: 6, min_columns: 6 }
-      : { columns: 12, min_columns: 6 };
+      ? { columns: 6, min_columns: 6, rows: "auto", min_rows: 1 }
+      : { columns: 12, min_columns: 6, rows: "auto", min_rows: this._config?.show_history === false ? 5 : 8 };
   }
 
   _changed(old, hass) {
@@ -1028,7 +1066,7 @@ class OralBLiveCard extends HTMLElement {
         ${part("chips", "chips")}`,
     }[layout];
     this.shadowRoot.innerHTML =
-      `<style>${STYLES}</style><ha-card><div class="card">${part("header", "header")}${body}</div></ha-card>`;
+      `<style>${STYLES}</style><ha-card><div class="card ${layout}">${part("header", "header")}${body}</div></ha-card>`;
   }
 
   _render() {
@@ -1216,17 +1254,17 @@ class OralBLiveCard extends HTMLElement {
       return;
     }
     const of = target ? this._t("of_target", { time: clock(target) }) : "";
+    const center = `<span class="dial-center">${line("dial-value", clock(elapsed))}${line("dial-target", of)}</span>`;
     if (live) {
       const note = hard
         ? this._t("press_gently")
         : times.length > 1 ? this._t("step", { n: step, total: times.length }) : "";
-      this._patch("dial-text", line("dial-value", clock(elapsed)) + line("dial-target", of) + line("dial-note", note));
+      this._patch("dial-text", center + line("dial-note", note));
       return;
     }
     const day = formatDayName(this._hass, dayKey(this._hass, start), dayKey(this._hass, new Date()));
     this._patch("dial-text",
-      line("dial-label", this._t("last_session")) + line("dial-value", clock(elapsed)) +
-      line("dial-target", of) + line("dial-note", `${day}, ${formatTime(this._hass, start)}`));
+      line("dial-label", this._t("last_session")) + center + line("dial-note", `${day}, ${formatTime(this._hass, start)}`));
   }
 
   /** The dial as a line. It stays between sessions, so the card keeps its height. */
@@ -1319,11 +1357,14 @@ class OralBLiveCard extends HTMLElement {
       const label = month
         ? (days.length - 1 - index) % 7 === 0 ? formatDay(hass, day.key, { day: "numeric", month: "numeric" }) : ""
         : formatDay(hass, day.key, { weekday: "short" });
+      const short = month
+        ? label && formatDay(hass, day.key, { day: "numeric" })
+        : formatDay(hass, day.key, { weekday: "narrow" });
       const spoken = `${formatDay(hass, day.key, { weekday: "long", day: "numeric", month: "long" })}: ${
         day.sessions.length ? `${translateCount(hass, "sessions", day.sessions.length)}, ${clock(day.total)}` : this._t("day_empty")}`;
       return `<button class="day${day.key === today ? " today" : ""}" data-focus="day-${day.key}" data-day="${day.key}"
         tabindex="${day.key === active ? 0 : -1}" aria-pressed="${day.key === this._day}" aria-label="${esc(spoken)}">
-        <span class="bars">${bars.join("")}</span><span class="day-label">${esc(label)}</span></button>`;
+        <span class="bars">${bars.join("")}</span><span class="day-label" data-short="${esc(short)}">${esc(label)}</span></button>`;
     });
     return `<div class="chart${month ? " month" : ""}"><div class="grid">${lines.join("")}</div>${columns.join("")}</div>`;
   }

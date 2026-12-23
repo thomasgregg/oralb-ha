@@ -498,6 +498,11 @@ between sessions. Choose the full layout for history, pressure details and
 maintenance alerts. When the brush supplies no target, the card shows the
 duration without marking the routine complete.
 
+On a Sections dashboard, leave the height on **Auto** so the card can grow
+when alerts appear or you open a day in the chart. Both layouts support
+half the width of a section. For a single row, choose **Compact**. If you set a fixed
+height, you can scroll inside the card to reach additional details.
+
 Tap a reading to open its Home Assistant more-info dialog. The card supports
 English, German, Italian, French and Spanish.
 

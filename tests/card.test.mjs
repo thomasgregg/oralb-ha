@@ -1,6 +1,7 @@
 // Run with: node --test tests/card.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import "./card-layout.mjs";
 
 globalThis.HTMLElement = class {};
 const card = await import("../custom_components/oralb_live/frontend/oralb-live-card.js");
@@ -297,4 +298,11 @@ test("By entity suggests the selected handle, including renamed and sleeping sen
   assert.equal(getEntitySuggestion(hass, "sensor.custom_name"), null);
   delete hass.entities["sensor.renamed"];
   assert.equal(getEntitySuggestion(hass, "sensor.custom_name"), null);
+});
+
+test("Sections sizes follow the layout and leave room for history", () => {
+  const size = (config) => card.OralBLiveCard.prototype.getGridOptions.call({ _config: config });
+  assert.deepEqual(size({}), { columns: 12, min_columns: 6, rows: "auto", min_rows: 8 });
+  assert.equal(size({ show_history: false }).min_rows, 5);
+  assert.deepEqual(size({ layout: "compact" }), { columns: 6, min_columns: 6, rows: "auto", min_rows: 1 });
 });
