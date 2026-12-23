@@ -365,6 +365,11 @@ interval resolution, time-zone day boundaries (including DST transitions),
 device and entity resolution, and HTML escaping. Lifecycle tests use mock
 clocks and service responses to exercise multi-brush switching, stale replies,
 retries, delayed summaries, dashboard navigation and history updates.
+Regression cases cover reconnects on the same connection, interrupted
+requests, reattaching a card 50 times, disabled summary sensors, missing
+timers, assumed pressure and the German pressure labels. The Chrome test
+also checks the day navigation targets, both ends of the chart, actual zero
+versus unavailable time, and recovery when a missing sensor returns.
 The picker test checks the registered suggestion with two handles, renamed
 and unavailable sensors, unrelated entities, an update entity and a linked charger.
 On GitHub Actions, a headless Chrome test renders the card at widths from

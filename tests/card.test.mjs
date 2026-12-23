@@ -102,6 +102,7 @@ function dashboard(t, config = {}, callWS = async () => ({ response: { sessions:
     hass.devices[id] = { id, name: id };
     for (const [key, value] of Object.entries({
       toothbrush_state: "idle", brushing_time: 0, last_session: "unknown", session_history: 0,
+      pressure: "unknown", last_session_duration: "unknown", sector_timer: "unknown",
       sector: "unknown", routine_length: 120, battery_time_remaining: "unknown", sessions_today: 0,
     })) {
       const entity_id = "sensor." + id + "_" + key;
@@ -305,4 +306,157 @@ test("Sections uses natural height with or without history and in compact mode",
   assert.deepEqual(size({}), { columns: 12, min_columns: 6, rows: "auto" });
   assert.deepEqual(size({ show_history: false }), size({}));
   assert.deepEqual(size({ layout: "compact" }), { columns: 6, min_columns: 6, rows: "auto" });
+});
+
+function disable(c, ...keys) {
+  const states = { ...c.hass.states }, entities = { ...c.hass.entities };
+  for (const key of keys) {
+    delete states[c._ids[key]];
+    delete entities[c._ids[key]];
+  }
+  c.hass = { ...c.hass, states, entities };
+}
+
+test("reconnect retries exhausted history on the same connection without polling offline", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  let calls = 0;
+  const { c } = dashboard(t, { show_history: true }, async () => {
+    if (++calls <= 2) throw Error("offline");
+    return result(65);
+  });
+  await flush();
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.equal(calls, 2);
+  c.hass = { ...c.hass, connected: false };
+  t.mock.timers.tick(180_000);
+  assert.equal(calls, 2);
+  c.hass = { ...c.hass, connected: true };
+  await flush();
+  assert.equal(calls, 3);
+  assert.equal(c._sessions[0].duration, 65);
+});
+
+test("a reply from an interrupted connection cannot replace the reconnected history", async (t) => {
+  const pending = [];
+  const { c } = dashboard(t, { show_history: true }, () => new Promise(resolve => pending.push(resolve)));
+  c.hass = { ...c.hass, connected: false };
+  c.hass = { ...c.hass, connected: true };
+  assert.equal(pending.length, 2);
+  pending[1](result(85));
+  pending[0](result(12));
+  await flush();
+  assert.equal(c._sessions[0].duration, 85);
+});
+
+test("reattachment reuses only completed history for the same revision", async (t) => {
+  let calls = 0;
+  const { c, update } = dashboard(t, { show_history: true }, async () => result(++calls));
+  await flush();
+  for (let i = 0; i < 50; i++) {
+    c.disconnectedCallback();
+    c.connectedCallback();
+    await flush();
+  }
+  for (let i = 1; i <= 180; i++) update({ brushing_time: state(i) });
+  assert.equal(calls, 1);
+  c.disconnectedCallback();
+  c.isConnected = false;
+  update({ session_history: state(0, { updated_at: start }) });
+  assert.equal(calls, 1);
+  c.isConnected = true;
+  c.connectedCallback();
+  await flush();
+  assert.equal(c._sessions[0].duration, 2);
+});
+
+test("disabled summary sensors fall back to daily count and duration changes", async (t) => {
+  const calls = [];
+  const { c, update } = dashboard(t, { show_history: true }, async (msg) => {
+    calls.push(msg.service_data.entity_id);
+    return result(calls.length);
+  });
+  disable(c, "last_session", "session_history");
+  await flush();
+  assert.equal(calls.at(-1), "sensor.a_toothbrush_state");
+  const count = calls.length;
+  update({ toothbrush_state: state("running"), brushing_time: state(42) });
+  update({ toothbrush_state: state("charging"), sessions_today: state(1) });
+  await flush();
+  assert.equal(calls.length, count + 1);
+  update({ last_session_duration: state(43) });
+  await flush();
+  assert.equal(calls.length, count + 2);
+  assert.equal(c._sessions[0].duration, count + 2);
+});
+
+test("missing and retained timers are distinct from a measured zero", (t) => {
+  const { c, update } = dashboard(t);
+  update({ toothbrush_state: state("running"), brushing_time: state(0) });
+  assert.equal(c._session(true).elapsed, 0);
+  for (const value of [state("unknown"), state("unavailable"), state(55, { assumed_state: true })]) {
+    update({ brushing_time: value });
+    assert.equal(c._session(true).elapsed, undefined);
+  }
+  update({ brushing_time: state(26) });
+  assert.equal(c._session(true).elapsed, 26);
+  disable(c, "brushing_time");
+  assert.equal(c._session(true).elapsed, undefined);
+});
+
+test("pressure needs its own fresh sample when brushing resumes", (t) => {
+  const { c, update } = dashboard(t);
+  update({ toothbrush_state: state("running"), pressure: state("high") });
+  assert.equal(c._livePressure, "high");
+  update({ toothbrush_state: state("running", { assumed_state: true }), pressure: state("high", { assumed_state: true }) });
+  update({ toothbrush_state: state("running") });
+  assert.equal(c._livePressure, undefined);
+  update({ pressure: state("normal") });
+  assert.equal(c._livePressure, "normal");
+});
+
+test("German picker and pressure label use Anpressdruck", () => {
+  assert.match(card.STRINGS.de.card_description, /Anpressdruck/);
+  assert.equal(card.STRINGS.de.pressure, "Anpressdruck");
+});
+
+test("without any summary sensors the card checks once after a stop", async (t) => {
+  let calls = 0;
+  const { c, update } = dashboard(t, { show_history: true }, async () => result(++calls));
+  disable(c, "last_session", "session_history", "sessions_today", "last_session_duration");
+  await flush();
+  const baseline = calls;
+  for (let i = 1; i <= 30; i++) update({ toothbrush_state: state("running"), brushing_time: state(i) });
+  update({ toothbrush_state: state("charging") });
+  assert.equal(calls, baseline);
+  t.mock.timers.tick(180_000);
+  await flush();
+  assert.equal(calls, baseline + 1);
+});
+
+test("no recap, unavailable recap and existing history have different meanings", async (t) => {
+  const { c, update } = dashboard(t, { show_history: true }, async () => result(82));
+  assert.equal(c._session(false).empty, true);
+  await flush();
+  assert.equal(c._session(false).empty, false);
+  update({ last_session: state("unavailable") });
+  assert.equal(c._session(false).empty, false);
+  update({ last_session: state("invalid", { duration_seconds: 45 }) });
+  assert.equal(c._session(false).start, undefined);
+  disable(c, "last_session");
+  assert.equal(c._session(false).empty, false);
+  disable(c, "toothbrush_state");
+  assert.equal(c._problem(), "state_missing");
+});
+
+test("a pending request is discarded on detach, even when the revision stays the same", async (t) => {
+  const pending = [];
+  const { c } = dashboard(t, { show_history: true }, () => new Promise(resolve => pending.push(resolve)));
+  c.disconnectedCallback();
+  c.connectedCallback();
+  assert.equal(pending.length, 2);
+  pending[1](result(62));
+  pending[0](result(13));
+  await flush();
+  assert.equal(c._sessions[0].duration, 62);
 });

@@ -71,7 +71,16 @@ async function checkLayout() {
       }
       q(".day.today").click();
       check(natural() > full, "day did not expand");
-      q(".day.today").click();
+      check(rect(".day-nav button").width >= 44 && rect(".day-nav button").height >= 44, "small day target");
+      check(!q('[data-focus="move-right"]'), "navigation beyond today");
+      q('[data-focus="move-left"]').click();
+      check(q(".rows .row") && q('.day[aria-pressed="true"]') !== q(".day.today"), "previous day");
+      natural();
+      q('[data-focus="move-right"]').click();
+      check(q(".day.today").getAttribute("aria-pressed") === "true", "return to today");
+      q(".day").click();
+      check(!q('[data-focus="move-left"]'), "navigation before chart");
+      q(".day").click();
       check(natural() === full, "day did not collapse");
       update("battery", "10");
       check(q(".alert") && natural() > full, "alert did not fit");
@@ -103,10 +112,36 @@ async function checkLayout() {
     update("toothbrush_state", "sleeping");
     update("battery", "93");
     if (!q(".dial-empty") || q("ha-card").scrollWidth > q("ha-card").clientWidth) throw Error("empty recap");
-    update("last_session", last.state, last.attributes);
+    await Promise.resolve();
+    if (!q(".chart") || !q(".dial-note") || q(".dial-note").textContent === "") throw Error("missing history");
+    const unavailable = q(".dial-note").textContent;
+    delete data.states["sensor.last_session"];
+    delete data.entities["sensor.last_session"];
+    card.hass = { ...card.hass, states: { ...data.states }, entities: { ...data.entities } };
+    await Promise.resolve();
+    if (!q(".chart") || q(".dial-note").textContent !== unavailable || q(".dial").dataset.moreInfo !== "toothbrush_state") {
+      throw Error("missing recap mislabelled as empty");
+    }
+    set("last_session", last.state, last.attributes);
+    card.hass = { ...card.hass, states: { ...data.states }, entities: { ...data.entities } };
     update("toothbrush_state", "selection_menu", { brushing_active: true });
     if (!q(".pressure") || q("ha-card").scrollWidth > q("ha-card").clientWidth) throw Error("live pressure");
+    if (!q(".card.hard") || !q(".level.high.on")) throw Error("fresh high pressure");
+    update("pressure", "high", { assumed_state: true });
+    if (q(".card.hard") || q(".level.on")) throw Error("retained pressure");
+    update("pressure", "normal");
+    if (!q(".level.normal.on")) throw Error("fresh pressure after reconnect");
+    update("pressure", "high");
+    delete data.states["sensor.brushing_time"];
+    delete data.entities["sensor.brushing_time"];
+    card.hass = { ...card.hass, states: { ...data.states }, entities: { ...data.entities } };
+    if (q(".dial-value") || !q(".dial-empty") || !q(".dial-note")) throw Error("time missing with pressure");
     card.setConfig({ device_id: "brush", layout: "compact" });
+    if (q(".header-value")?.textContent !== "—") throw Error("missing time shows as zero");
+    set("brushing_time", "0");
+    card.hass = { ...card.hass, states: { ...data.states }, entities: { ...data.entities } };
+    if (q(".header-value")?.textContent !== "0:00") throw Error("measured zero hidden");
+    update("brushing_time", "25");
     slot.style.height = "56px";
     if (!q(".header-value") || q("ha-card").scrollHeight > q("ha-card").clientHeight) throw Error("compact tile");
     slot.style.height = "auto";

@@ -49,6 +49,9 @@ const STRINGS = {
     step: "Step {n} of {total}",
     press_gently: "Press more gently",
     last_session: "Last session",
+    time_unavailable: "Time unavailable",
+    state_missing_title: "Toothbrush state unavailable",
+    state_missing_text: "Check that the Toothbrush state sensor is enabled.",
     no_sessions: "No sessions yet",
     no_sessions_hint: "Your next session appears here",
     pressure: "Pressure",
@@ -105,7 +108,7 @@ const STRINGS = {
   },
   de: {
     card_name: "Oral-B Live",
-    card_description: "Timer, Intervalle und Andruck beim Putzen, danach letzte Sitzung und Verlauf.",
+    card_description: "Timer, Intervalle und Anpressdruck beim Putzen, danach letzte Sitzung und Verlauf.",
     state_running: "Putzt",
     state_selection_menu: "Modusauswahl",
     state_session_summary: "Fertig",
@@ -125,9 +128,12 @@ const STRINGS = {
     step: "Intervall {n} von {total}",
     press_gently: "Weniger Druck",
     last_session: "Letzte Sitzung",
+    time_unavailable: "Zeit nicht verfügbar",
+    state_missing_title: "Zahnbürstenstatus nicht verfügbar",
+    state_missing_text: "Prüfe, ob der Sensor für den Zahnbürstenstatus aktiviert ist.",
     no_sessions: "Noch keine Sitzungen",
     no_sessions_hint: "Die nächste Sitzung erscheint hier",
-    pressure: "Andruck",
+    pressure: "Anpressdruck",
     pressure_low: "Leicht",
     pressure_normal: "Gut",
     pressure_high: "Zu stark",
@@ -201,6 +207,9 @@ const STRINGS = {
     step: "Intervallo {n} di {total}",
     press_gently: "Premi di meno",
     last_session: "Ultima sessione",
+    time_unavailable: "Tempo non disponibile",
+    state_missing_title: "Stato dello spazzolino non disponibile",
+    state_missing_text: "Verifica che il sensore di stato dello spazzolino sia attivo.",
     no_sessions: "Ancora nessuna sessione",
     no_sessions_hint: "La prossima sessione appare qui",
     pressure: "Pressione",
@@ -277,6 +286,9 @@ const STRINGS = {
     step: "Intervalle {n} sur {total}",
     press_gently: "Appuyez moins fort",
     last_session: "Dernière session",
+    time_unavailable: "Durée indisponible",
+    state_missing_title: "État de la brosse à dents indisponible",
+    state_missing_text: "Vérifiez que le capteur d’état de la brosse à dents est activé.",
     no_sessions: "Aucune session",
     no_sessions_hint: "La prochaine session apparaîtra ici",
     pressure: "Pression",
@@ -353,6 +365,9 @@ const STRINGS = {
     step: "Intervalo {n} de {total}",
     press_gently: "Presiona menos",
     last_session: "Última sesión",
+    time_unavailable: "Tiempo no disponible",
+    state_missing_title: "Estado del cepillo no disponible",
+    state_missing_text: "Comprueba que el sensor de estado del cepillo esté habilitado.",
     no_sessions: "Aún no hay sesiones",
     no_sessions_hint: "La próxima sesión aparecerá aquí",
     pressure: "Presión",
@@ -433,6 +448,8 @@ const hasValue = (stateObj) =>
   Boolean(stateObj) && !["unavailable", "unknown", ""].includes(stateObj.state);
 
 const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
+
+const fresh = (reading) => hasValue(reading) && !reading.attributes.assumed_state ? reading : undefined;
 
 const numericState = (stateObj) => {
   const value = hasValue(stateObj) ? Number(stateObj.state) : NaN;
@@ -793,7 +810,15 @@ const STYLES = `
   .month .day-label { font-size: var(--ha-font-size-xs, 10px); display: flex; justify-content: center; }
   .day.today .day-label { color: var(--primary-text-color); font-weight: var(--ha-font-weight-medium, 500); }
   .rows { display: flex; flex-direction: column; }
-  .rows .title { font-weight: var(--ha-font-weight-medium, 500); line-height: 24px; }
+  .day-nav { display: flex; align-items: center; justify-content: space-between; }
+  .day-nav .title { text-align: center; font-weight: var(--ha-font-weight-medium, 500); line-height: 20px; }
+  .day-nav button { display: grid; place-items: center; flex: 0 0 44px; height: 44px; border-radius: var(--radius); }
+  .day-nav button:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+  .day-nav button:disabled { visibility: hidden; }
+  @container (max-width: 220px) {
+    .day-nav { flex-wrap: wrap; }
+    .day-nav .title { order: -1; flex-basis: 100%; }
+  }
   .row { display: flex; align-items: center; gap: var(--ha-space-3, 12px); min-height: 40px; --mdc-icon-size: 20px; }
   .row ha-icon { color: var(--secondary-text-color); }
   .row.complete ha-icon { color: var(--success); }
@@ -929,7 +954,9 @@ class OralBLiveCard extends HTMLElement {
   disconnectedCallback() {
     clearInterval(this._tick);
     clearTimeout(this._holdTimer);
-    this._historyRequest = undefined;
+    // Keep a successful, versioned response across dashboard navigation.
+    // In-flight requests must not render into a detached or repurposed card.
+    if (!this._historyRequest?.reusable) this._historyRequest = undefined;
   }
 
   getCardSize() {
@@ -943,7 +970,8 @@ class OralBLiveCard extends HTMLElement {
 
   _changed(old, hass) {
     if (old.locale !== hass.locale || old.language !== hass.language ||
-        old.config?.time_zone !== hass.config?.time_zone || old.connection !== hass.connection) return true;
+        old.config?.time_zone !== hass.config?.time_zone || old.connection !== hass.connection ||
+        old.connected !== hass.connected) return true;
     return Object.values(this._ids).some((id) => old.states[id] !== hass.states[id]);
   }
 
@@ -974,9 +1002,12 @@ class OralBLiveCard extends HTMLElement {
 
   /** Brushing now. A retained "running" from before the signal was lost isn't. */
   get _live() {
-    const state = this._state("toothbrush_state");
-    if (!hasValue(state) || state.attributes.assumed_state) return false;
-    return state.attributes.brushing_active ?? (state.state === "running");
+    const state = fresh(this._state("toothbrush_state"));
+    return state?.attributes.brushing_active ?? (state?.state === "running");
+  }
+
+  get _livePressure() {
+    return fresh(this._state("pressure"))?.state;
   }
 
   _trackSession() {
@@ -986,13 +1017,14 @@ class OralBLiveCard extends HTMLElement {
     if (this._live) {
       this._held = undefined;
       this._running = {
-        elapsed: toSeconds(this._state("brushing_time")) ?? this._running?.elapsed ?? 0,
+        elapsed: toSeconds(fresh(this._state("brushing_time"))),
         last: last ?? this._running?.last,
       };
       return;
     }
     if (this._running) {
-      this._held = { ...this._running, until: Date.now() + HOLD_MS };
+      this._held = this._running.elapsed === undefined
+        ? undefined : { ...this._running, until: Date.now() + HOLD_MS };
       this._running = undefined;
     }
     if (!this._held) return;
@@ -1004,6 +1036,12 @@ class OralBLiveCard extends HTMLElement {
     } else if (this.isConnected) {
       this._holdTimer = setTimeout(() => {
         this._held = undefined;
+        // With no summary signals at all, check once after the docking grace period.
+        if (!this._state("session_history") && !this._state("last_session") &&
+            !this._state("sessions_today") && !this._state("last_session_duration")) {
+          this._historyRequest = undefined;
+          this._loadHistory();
+        }
         this._render();
       }, remaining);
     }
@@ -1011,19 +1049,28 @@ class OralBLiveCard extends HTMLElement {
 
   async _loadHistory(retry = false) {
     const { show_history: show, layout } = this._config;
-    const history = this._state("session_history");
-    const entity = this._ids.last_session ?? this._ids.toothbrush_state;
-    if (!this.isConnected || !show || layout === "compact" || !entity ||
-        history?.state === "unavailable" || this._problem()) {
-      this._historyRequest = this._sessions = undefined;
-      this._historyError = history?.state === "unavailable";
+    // Home Assistant reuses its connection object when the socket reconnects.
+    if (this._hass.connected === false) {
+      this._historyRequest = undefined;
       return;
     }
-    // A corrected session changes updated_at even if the count stays the same
-    const key = [
-      entity, history?.state, history?.attributes.updated_at,
-      history ? "" : this._state("last_session")?.last_updated ?? this._state("last_session")?.state,
-    ].join("|");
+    const last = this._state("last_session");
+    const history = this._state("session_history");
+    const entity = last ? this._ids.last_session : this._ids.toothbrush_state;
+    if (!show || layout === "compact" || !entity || this._problem()) {
+      this._historyRequest = this._sessions = undefined;
+      this._historyError = false;
+      return;
+    }
+    if (!this.isConnected) return;
+    // Prefer the history revision, including corrections that keep the same count.
+    // If both summary sensors are disabled, watch completed readings, never live ticks.
+    const today = this._state("sessions_today");
+    const duration = this._state("last_session_duration");
+    const revision = hasValue(history) ? ["history", history.state, history.attributes.updated_at]
+      : hasValue(last) ? ["last", last.last_updated ?? last.state]
+      : ["fallback", today?.state, today?.attributes.count_date, duration?.last_updated, duration?.state];
+    const key = [entity, ...revision].join("|");
     const connection = this._hass.connection;
     if (!retry && key === this._historyRequest?.key &&
         connection === this._historyRequest.connection) return;
@@ -1047,6 +1094,7 @@ class OralBLiveCard extends HTMLElement {
       sessions = undefined;
     }
     if (request !== this._historyRequest) return;
+    request.reusable = !!sessions && (hasValue(history) || hasValue(last));
     this._historyError = !sessions;
     this._sessions = sessions;
     this._render();
@@ -1095,7 +1143,7 @@ class OralBLiveCard extends HTMLElement {
     this._skeleton(problem ? "message" : compact ? "compact" : "full");
 
     const live = !problem && this._live;
-    const hard = live && this._state("pressure")?.state === "high";
+    const hard = live && this._livePressure === "high";
     const card = this.shadowRoot.querySelector(".card");
     card.classList.toggle("live", live);
     card.classList.toggle("hard", hard);
@@ -1108,7 +1156,9 @@ class OralBLiveCard extends HTMLElement {
 
     const session = this._session(live);
     this._patch("header", this._header(this._status(live), compact && live
-      ? `<span class="header-value">${clock(session.elapsed)}</span>`
+      ? session.elapsed === undefined
+        ? `<span class="header-value" aria-label="${esc(this._t("time_unavailable"))}">—</span>`
+        : `<span class="header-value">${clock(session.elapsed)}</span>`
       : this._batteryChip()));
     if (compact) {
       this._renderLine(session);
@@ -1124,7 +1174,8 @@ class OralBLiveCard extends HTMLElement {
   /** Why there is nothing to show: no device, a removed one, or no integration. */
   _problem() {
     if (!this._config.device_id) return "setup";
-    if (!this._device || !this._ids.toothbrush_state) return "missing";
+    if (!this._device) return "missing";
+    if (!this._ids.toothbrush_state) return "state_missing";
     // Battery and last session stay available while the brush sleeps
     const kept = ["last_session", "battery"].map((key) => this._state(key)).filter(Boolean);
     const down = (state) => !state || state.state === "unavailable";
@@ -1234,15 +1285,20 @@ class OralBLiveCard extends HTMLElement {
     if (live || this._held) {
       const times = schedule;
       const elapsed = (live ? this._running : this._held).elapsed;
-      const reported = live ? sectorNumber(this._state("sector")) : undefined;
+      const reported = live ? sectorNumber(fresh(this._state("sector"))) : undefined;
       const sector = reported >= 1 && reported <= times.length ? reported : undefined;
-      const fills = pacerFills(times, elapsed, sector, sector && toSeconds(this._state("sector_timer")));
+      const fills = pacerFills(times, elapsed, sector, sector && toSeconds(fresh(this._state("sector_timer"))));
       const step = sector ?? Math.min(times.length, 1 + fills.filter((fill) => fill === 1).length);
       return { live: true, elapsed, target, times, fills, step };
     }
     const last = this._state("last_session");
     const elapsed = last?.attributes.duration_seconds ?? toSeconds(this._state("last_session_duration"));
-    if (!hasValue(last) || !isNumber(elapsed)) return { times: [120], fills: [0] };
+    const start = hasValue(last) ? new Date(last.state) : undefined;
+    if (!isNumber(start?.getTime()) || !isNumber(elapsed)) {
+      const empty = last?.state === "unknown" && !this._sessions?.length && !isNumber(elapsed) &&
+        !(numericState(this._state("sessions_today")) > 0);
+      return { times: [120], fills: [0], empty };
+    }
     // The session keeps its own target. The current schedule may belong to another mode.
     const own = last.attributes.target_duration_seconds ?? undefined;
     const total = schedule.reduce((sum, time) => sum + time, 0);
@@ -1252,7 +1308,7 @@ class OralBLiveCard extends HTMLElement {
       target: own,
       times,
       fills: own ? pacerFills(times, elapsed) : times.map(() => 0),
-      start: new Date(last.state),
+      start,
       attributes: last.attributes,
     };
   }
@@ -1265,10 +1321,13 @@ class OralBLiveCard extends HTMLElement {
       path.style.opacity = fills[index] > 0 ? 1 : 0;
     });
     const button = this.shadowRoot.querySelector(".dial");
-    button.dataset.moreInfo = live ? "brushing_time" : "last_session";
+    const reading = live ? "brushing_time" : "last_session";
+    button.dataset.moreInfo = this._state(reading) ? reading : "toothbrush_state";
     const line = (name, text) => (text ? `<span class="${name}">${esc(text)}</span>` : "");
     if (elapsed === undefined) {
-      this._patch("dial-text", line("dial-empty", this._t("no_sessions")) + line("dial-note", this._t("no_sessions_hint")));
+      const title = live ? "time_unavailable" : session.empty ? "no_sessions" : "last_session";
+      const note = live ? (hard ? "press_gently" : undefined) : session.empty ? "no_sessions_hint" : "state_offline";
+      this._patch("dial-text", line("dial-empty", this._t(title)) + (note ? line("dial-note", this._t(note)) : ""));
       return;
     }
     const of = target ? this._t("of_target", { time: clock(target) }) : "";
@@ -1294,7 +1353,8 @@ class OralBLiveCard extends HTMLElement {
   }
 
   _pressure() {
-    const current = this._state("pressure")?.state;
+    const current = this._livePressure;
+    if (!this._state("pressure")) return "";
     const levels = ["low", "normal", "high"].map((level) =>
       `<span class="level ${level}${level === current ? " on" : ""}">${esc(this._t(`pressure_${level}`))}</span>`);
     const label = [this._t("pressure"), this._t(`pressure_${current}`)].filter(Boolean).join(": ");
@@ -1388,8 +1448,9 @@ class OralBLiveCard extends HTMLElement {
   }
 
   _rows(days, today) {
-    const day = days.find(({ key }) => key === this._day);
-    if (!day) return "";
+    const index = days.findIndex(({ key }) => key === this._day);
+    if (index < 0) return "";
+    const day = days[index];
     const rows = day.sessions.map((session) => {
       const complete = session.routine_length ? session.duration >= session.routine_length : undefined;
       const notes = [
@@ -1401,7 +1462,17 @@ class OralBLiveCard extends HTMLElement {
         <span class="value">${clock(session.duration)}</span></div>`;
     });
     const body = rows.join("") || `<div class="message">${esc(this._t("day_empty"))}</div>`;
-    return `<div class="rows"><span class="title">${esc(formatDayName(this._hass, day.key, today))}</span>${body}</div>`;
+    // A narrow month chart can have less than five pixels per day. Once a day
+    // is open, provide full-size touch targets to fine-tune the selection.
+    const adjacent = (offset, direction) => {
+      const key = days[index + offset]?.key;
+      if (!key) return '<button disabled aria-hidden="true"></button>';
+      const label = formatDay(this._hass, key, { weekday: "long", day: "numeric", month: "long" });
+      return `<button data-day="${key}" data-focus="move-${direction}" aria-label="${esc(label)}">${icon(`mdi:chevron-${direction}`)}</button>`;
+    };
+    return `<div class="rows"><div class="day-nav">${adjacent(-1, "left")}
+      <span class="title" aria-live="polite">${esc(formatDayName(this._hass, day.key, today))}</span>
+      ${adjacent(1, "right")}</div>${body}</div>`;
   }
 
   // --- Interaction ---------------------------------------------------------
@@ -1428,7 +1499,7 @@ class OralBLiveCard extends HTMLElement {
 
   /** The chart is one tab stop. Arrow keys move between days. */
   _onKeyDown(ev) {
-    const day = ev.target.closest?.("[data-day]");
+    const day = ev.target.closest?.(".day[data-day]");
     const step = { ArrowLeft: "previousElementSibling", ArrowRight: "nextElementSibling" }[ev.key];
     const next = day && step ? day[step] : undefined;
     if (!next?.dataset.day) return;

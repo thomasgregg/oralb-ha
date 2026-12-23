@@ -35,6 +35,10 @@ charger status. No Oral-B account or cloud connection is required.
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Cards and automations](#cards-and-automations)
+  - [Oral-B Live card](#oral-b-live-card)
+  - [Toothbrush Card](#toothbrush-card)
+  - [Home Assistant tiles and history graph](#home-assistant-tiles-and-history-graph)
+  - [ADHD Toothbrush Tracker blueprint](#adhd-toothbrush-tracker-blueprint)
 - [Requirements](#requirements)
 - [Protocol reference](#protocol-reference)
 - [Known limitations](#known-limitations)
@@ -123,7 +127,7 @@ different needs:
 | --- | --- | --- |
 | Installation | Included with Home Assistant | Home Assistant Marketplace or manual installation |
 | Live brushing | Time, pressure, timed pacer sector, mode and state when broadcast by the brush | The same card-compatible values through the charger or a direct brush connection |
-| Toothbrush Card mouth graphic | Displays the brush's sequential timed sector | Displays the same sequential timed sector; physical-position protocol research is documented separately and is not exposed as an entity |
+| Dashboard cards | Home Assistant cards and [Toothbrush Card](#toothbrush-card) | Includes the [Oral-B Live card](#oral-b-live-card) and also works with Home Assistant cards and [Toothbrush Card](#toothbrush-card) |
 | Completed sessions | Not provided | Last session, duration, sessions today and up to 30 days of [local history](#get-completed-sessions) |
 | Detailed session result | Not available | Actual duration, mode, target, pressure summary, ending battery and session ID where supported |
 | Battery | Percentage | Percentage plus estimated brushing runtime remaining on the current charge, voltage, signed current and temperature where supported |
@@ -469,49 +473,53 @@ Bluetooth adapter or proxy.
   <sub>Live brushing, last session recap, and session history in full and compact layouts</sub>
 </p>
 
-Oral-B Live ships with a built-in dashboard card styled with Home Assistant's
-native design tokens. It registers automatically with the frontend, requiring
-no separate download or manual dashboard resource.
+The **Oral-B Live card** comes with the integration. It reads up to 30 days of
+[local session history](#get-completed-sessions) directly from Oral-B Live,
+so you can use it without Home Assistant Recorder.
 
-After installing or updating Oral-B Live, restart Home Assistant and refresh
-your browser. Open **Edit dashboard → Add card** and choose either method.
+#### Add the card
 
+After installation, restart Home Assistant and refresh your browser.
+Open **Edit dashboard → Add card** and choose either method.
+
+- **By card** — Search for **Oral-B Live** and select your toothbrush.
 - **By entity** — Select a toothbrush sensor such as **Battery** or **Last session**, then choose **Oral-B Live** under community suggestions. The card selects the matching toothbrush automatically.
-- **By card** — Search for **Oral-B Live** and select the toothbrush, even when connecting through iO Sense.
 
-The Marketplace update entity and charger sensors do not suggest this card.
+Choose the toothbrush even if you connect through iO Sense. Charger sensors
+and the Marketplace update entity do not suggest the brushing card.
 
-- **Live brushing**: the radial timer segments according to your handle's
-  pacer schedule, with a live pressure indicator underneath.
-- **Between sessions**: shows the latest session summary, including mode and
-  time spent brushing too lightly or too hard.
-- **Session history**: displays 7 or 30 days of completed sessions as a
-  stacked bar chart (with outlined bars for sessions that stopped early) and
-  per-day details on tap. History is loaded directly from
-  [Get sessions](#get-completed-sessions) and does not depend on Home
-  Assistant Recorder.
-- **Maintenance alerts**: displays banners for low battery (20% or below) and
-  brush-head replacement (7 days or fewer remaining).
+#### Choose a layout
 
-The compact layout shows the timer and pacer while brushing and the battery
-between sessions. Choose the full layout for history, pressure details and
-maintenance alerts. When the brush supplies no target, the card shows the
-duration without marking the routine complete.
+| Layout | While brushing | Between sessions |
+| --- | --- | --- |
+| **Full** | A circular timer follows the brush’s pacer intervals and shows pressure feedback below the ring. | Review duration, mode and time spent brushing too lightly or too hard. Choose **7 days** or **30 days** and tap a day for individual sessions. |
+| **Compact** | A timer and a slim pacer bar fit in one row. | Check the toothbrush status and battery level. |
 
-On a Sections dashboard, the card fits its content by default. **Compact**
-uses a single row during normal operation. **Full** grows when an alert
-appears or you open a day in the chart. Switching layouts keeps your history
-settings, including the selected period.
+**Full** shows a low battery alert at 20% or less unless the brush is
+charging. On supported handles, enable **Brush head remaining** on
+the toothbrush device for a replacement reminder with seven days or less
+remaining. This sensor is disabled by default.
 
-If you set a fixed height, the card keeps it and scrolls when necessary.
-Choose **Fit height to content** in the card editor to restore automatic
-height without changing the width.
+Keep **Toothbrush state** and **Time** enabled for the live timer and
+**Last session** enabled for the recap. Readings depend on the brush
+and enabled sensors. The timer shows a dash in Compact or a message in
+Full if the time is unavailable. A missing recap does not erase saved history.
 
-Tap a reading to open its Home Assistant more-info dialog. The card supports
-English, German, Italian, French and Spanish.
+Tap a bar to see that day’s sessions. Use the arrows beside the date to move
+one day at a time. An outlined bar marks a session that ended before its
+target. If the target is unknown, the session details show the duration
+without judging completion.
 
-All options are configurable through the visual editor. In YAML, replace the
-placeholder with your toothbrush's device ID:
+On a Sections dashboard, the card grows and shrinks with its content.
+If you previously set a fixed height, select **Fit height to content**
+in the card editor to keep your width and let the height adjust.
+Switching to Compact and back preserves your configured history settings.
+Tap a reading to open its Home Assistant details.
+
+#### Card settings
+
+The card and its visual editor support English, French, German, Italian and Spanish.
+For YAML, replace the placeholder with your toothbrush’s device ID.
 
 ```yaml
 type: custom:oralb-live-card
@@ -528,10 +536,13 @@ device_id: <your_toothbrush_device_id>
 | `show_history` | `true` | Show the session history chart in the `full` layout |
 | `period` | `7` | Default history window in days (`7` or `30`) |
 
-To display brush-head replacement days and alerts, enable **Brush head
-remaining** on the toothbrush device (disabled by default).
-
 ### Toothbrush Card
+
+[Toothbrush Card](https://github.com/mtheli/toothbrush-card) by
+[@mtheli](https://github.com/mtheli) is the better choice if you use several
+toothbrush integrations or want more features and layout options.
+It supports Oral-B Live, Home Assistant’s built-in Oral-B integration,
+Philips Sonicare, Xiaomi, Laifen, quip and Oclean.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/thomasgregg/oralb-ha/main/docs/images/toothbrush-card.png" alt="Toothbrush Card showing an Oral-B Live brushing session" width="600">
@@ -539,44 +550,42 @@ remaining** on the toothbrush device (disabled by default).
   <sub>Live brushing progress and session recap in Toothbrush Card</sub>
 </p>
 
-[Toothbrush Card](https://github.com/mtheli/toothbrush-card) is a separate
-community project offering a mouth diagram and additional layout customization.
-It shows live brushing time, pressure and mode, then a recap when you stop. If
-your handle reports a display face, the card can show it in the recap.
+Follow the pacer on a mouth diagram, build a streak by brushing morning
+and evening, or show today’s sessions as rings. You can also choose which readings
+appear in chips and corners. On supported Oral-B handles the recap can
+show the same face you see on the toothbrush.
 
-1. Open **Settings → Marketplace**, install **Toothbrush Card** and refresh
-   your dashboard.
-2. Edit the dashboard, add **Toothbrush Card** and select the Oral-B Live
-   **toothbrush** device, even when you connect through iO Sense.
+#### Add Toothbrush Card
 
-If you use YAML, replace the example ID with your toothbrush's device ID.
+1. Install **Toothbrush Card** separately from **Settings → Marketplace** and refresh your dashboard.
+2. Open **Edit dashboard → Add card → Toothbrush Card** and select the Oral-B Live **toothbrush** device, even if you connect through iO Sense.
+
+For YAML, replace the placeholder with your toothbrush’s device ID.
 
 ```yaml
 type: custom:toothbrush-card
 device_id: <your_toothbrush_device_id>
 ```
 
-Leave the sector count on **Auto** to follow the handle's timed prompts.
-A four-step routine still has four intervals even if the drawing has six
-zones. If the highlight stalls, check **Pacer sector** and
-**Pacer sector count** while the motor runs.
+Leave the sector count on **Auto** to follow the handle’s timed prompts.
+On Oral-B Live, the highlighted area represents the current pacer interval.
+It does not measure where the brush is in your mouth. If the highlight stalls,
+check **Pacer sector** and **Pacer sector count** while the motor runs.
 
-**Between sessions**, the card shows the last seven days by default. Tap a
-day to see its sessions, or set `idle_view: today` to show today's sessions
-as rings. If days are missing, check that Home Assistant Recorder tracks
-the toothbrush's **Time** sensor. The card can use that history to rebuild
-sessions.
+#### Why session totals can differ
 
-The card's totals can differ from **Sessions today**. By default, the card
-groups runs up to five minutes apart in the same morning or evening. It
-counts sessions before 03:00 toward the previous evening. Oral-B Live
-starts a new day at midnight.
+Toothbrush Card combines Oral-B Live’s saved sessions with Home Assistant
+Recorder history for its weekly view. By default it groups runs up to five
+minutes apart in the same morning or evening, skips runs shorter than ten
+seconds and counts sessions before 03:00 toward the previous evening.
+Oral-B Live counts each day from midnight.
 
-See the [card settings](https://github.com/mtheli/toothbrush-card#configuration)
-for layout and history options, or the [entity mapping](docs/protocol.md#toothbrush-card-entity-mapping)
-to check which sensors supply each reading.
+Tap a day to see its sessions, or set `idle_view: today` for rings.
+Set `merge_touch_ups: false` to keep separate runs apart. For more options,
+see [Toothbrush Card settings](https://github.com/mtheli/toothbrush-card#configuration)
+and the [Oral-B Live entity mapping](docs/protocol.md#toothbrush-card-entity-mapping).
 
-**Show the brush-head countdown**
+#### Brush-head countdown
 
 On supported handles you can display days left, brushing hours left or both.
 Both sensors are disabled by default.
@@ -598,7 +607,7 @@ If a counter is missing, check that the handle has reported a value and
 that its refill reminder is active. The card hides unknown or unavailable
 readings and counters with `refill_state: off`.
 
-**Show recent sessions with built-in cards**
+### Home Assistant tiles and history graph
 
 Replace the example entity IDs with your brush's IDs. The history graph
 uses Home Assistant Recorder, so its coverage depends on your Recorder
@@ -857,11 +866,15 @@ credentials.
 
 ## Credits
 
+Thanks to [@fabioscarparo](https://github.com/fabioscarparo) for contributing
+the built-in [Oral-B Live card](https://github.com/thomasgregg/oralb-ha/pull/85)
+and to [@mtheli](https://github.com/mtheli) for developing and maintaining
+[Toothbrush Card](https://github.com/mtheli/toothbrush-card).
+
 - [bkbilly/oralb_ble](https://github.com/bkbilly/oralb_ble)
 - [Bluetooth-Devices/oralb-ble](https://github.com/Bluetooth-Devices/oralb-ble)
 - [Home Assistant Oral-B integration](https://www.home-assistant.io/integrations/oralb/)
 - [MatrixEditor/oralb-io](https://github.com/MatrixEditor/oralb-io)
-- [mtheli/toothbrush-card](https://github.com/mtheli/toothbrush-card)
 
 ## Disclaimer
 
