@@ -362,7 +362,12 @@ node --test tests/card.test.mjs
 The Node suite requires Node.js 22 or newer with no external packages. It
 covers locale string and placeholder parity, duration unit conversion, pacer
 interval resolution, time-zone day boundaries (including DST transitions),
-device and entity resolution, and HTML escaping. The Python tests verify
+device and entity resolution, and HTML escaping. Lifecycle tests use mock
+clocks and service responses to exercise multi-brush switching, stale replies,
+retries, delayed summaries, dashboard navigation and history updates.
+The Python tests verify
 idempotent static-path and frontend registration, graceful degradation when
 `http`, `frontend`, or the bundle file is unavailable, and alignment between
 the card's `translation_key` lookups and the integration's sensor definitions.
+They also cover registration failures and a simulated passive session that
+stays in the selection menu while the timer advances.

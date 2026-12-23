@@ -1335,6 +1335,7 @@ until the handle confirms or clears them.
 
 | Sensor | Attributes | Meaning and availability |
 | --- | --- | --- |
+| Toothbrush state | `brushing_active` | Live timer and pressure feedback apply while running, including a confirmed passive session in `selection_menu`. Ignore retained values marked `assumed_state`. |
 | Toothbrush state | `connection_mode`, `live_connection`, `data_source` | Configured mode (`live` or `charger_priority`), live connection flag and source of the current data. |
 | Toothbrush state | `charger_address`, `charger_bridge_latency_ms`, `rssi` | Matched charger address, bridge latency in ms when available and brush signal strength in dBm. |
 | Toothbrush state | `state_raw`, `mode_raw` | Numeric state and mode codes. |

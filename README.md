@@ -490,8 +490,13 @@ no separate download or manual dashboard resource.
 - **Maintenance alerts**: displays banners for low battery (20% or below) and
   brush-head replacement (7 days or fewer remaining).
 
-Tapping any reading opens its Home Assistant more-info dialog. Localized in
-English, German, Italian, French, and Spanish.
+The compact layout shows the timer and pacer while brushing and the battery
+between sessions. Choose the full layout for history, pressure details and
+maintenance alerts. When the brush supplies no target, the card shows the
+duration without marking the routine complete.
+
+Tap a reading to open its Home Assistant more-info dialog. The card supports
+English, German, Italian, French and Spanish.
 
 All options are configurable through the visual editor. In YAML, replace the
 placeholder with your toothbrush's device ID:

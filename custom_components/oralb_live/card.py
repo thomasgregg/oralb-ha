@@ -15,6 +15,7 @@ _LOGGER = logging.getLogger(__name__)
 CARD_FILE = Path(__file__).parent / "frontend" / "oralb-live-card.js"
 CARD_URL = f"/{DOMAIN}_static/oralb-live-card.js"
 _REGISTERED = f"{DOMAIN}_card"
+_STATIC_REGISTERED = f"{DOMAIN}_card_path"
 
 
 def _fingerprint() -> str:
@@ -35,14 +36,27 @@ async def async_register_card(hass: HomeAssistant) -> None:
     ):
         return
 
+    try:
+        await _async_serve_card(hass)
+    except Exception as err:
+        # Keep the optional UI outside the integration's startup failure path.
+        _LOGGER.warning("Dashboard card not available: %s", err, exc_info=True)
+
+
+async def _async_serve_card(hass: HomeAssistant) -> None:
+    """Expose the asset once, even if adding the frontend URL needs a retry."""
     from homeassistant.components.frontend import add_extra_js_url
 
-    try:
-        fingerprint = await hass.async_add_executor_job(_fingerprint)
-    except OSError as err:
-        _LOGGER.warning("Dashboard card not available: %s", err)
-        return
+    fingerprint = await hass.async_add_executor_job(_fingerprint)
+    if not hass.data.get(_STATIC_REGISTERED):
+        await _async_register_path(hass)
+        hass.data[_STATIC_REGISTERED] = True
+    add_extra_js_url(hass, f"{CARD_URL}?v={fingerprint}")
+    hass.data[_REGISTERED] = True
 
+
+async def _async_register_path(hass: HomeAssistant) -> None:
+    """Support both the current and pre-2024.7 HTTP APIs."""
     try:
         from homeassistant.components.http import StaticPathConfig
     except ImportError:  # Home Assistant before 2024.7
@@ -51,5 +65,3 @@ async def async_register_card(hass: HomeAssistant) -> None:
         await hass.http.async_register_static_paths(
             [StaticPathConfig(CARD_URL, str(CARD_FILE), True)]
         )
-    add_extra_js_url(hass, f"{CARD_URL}?v={fingerprint}")
-    hass.data[_REGISTERED] = True

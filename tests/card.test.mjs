@@ -89,3 +89,168 @@ test("markup in values is escaped for text and attributes", () => {
   assert.equal(card.esc(`"><img src=x onerror='a&b'>`), "&quot;&gt;&lt;img src=x onerror=&#39;a&amp;b&#39;&gt;");
   assert.equal(card.esc(undefined), "");
 });
+
+// Drive the actual card lifecycle with HA-style immutable state updates.
+// Only DOM painting is stubbed. All timers and service responses are controlled.
+function dashboard(t, config = {}, callWS = async () => ({ response: { sessions: [] } })) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.parse("2026-12-23T12:00:00Z") });
+  const c = Object.create(card.OralBLiveCard.prototype);
+  Object.assign(c, { isConnected: true, style: { setProperty() {} }, _ids: {}, _render() {} });
+  const hass = { ...hassIn("Europe/Berlin"), states: {}, entities: {}, devices: {}, callWS };
+  for (const id of ["a", "b"]) {
+    hass.devices[id] = { id, name: id };
+    for (const [key, value] of Object.entries({
+      toothbrush_state: "idle", brushing_time: 0, last_session: "unknown", session_history: 0,
+      sector: "unknown", routine_length: 120, battery_time_remaining: "unknown", sessions_today: 0,
+    })) {
+      const entity_id = "sensor." + id + "_" + key;
+      hass.entities[entity_id] = { entity_id, device_id: id, platform: "oralb_live", translation_key: key };
+      hass.states[entity_id] = state(value);
+    }
+  }
+  const select = (device_id) => c.setConfig({ device_id, show_history: false, ...config });
+  const update = (changes) => {
+    const states = { ...c.hass.states };
+    for (const [key, value] of Object.entries(changes)) states[c._ids[key]] = value;
+    c.hass = { ...c.hass, states };
+  };
+  select("a");
+  c.hass = hass;
+  c.connectedCallback();
+  t.after(() => c.disconnectedCallback());
+  return { c, update, select };
+}
+
+const start = "2026-12-23T10:00:00Z";
+const result = (duration) => ({ response: { sessions: [{ started_at: start, duration }] } });
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("switching brushes clears history and timers even if the new request fails", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { c, update, select } = dashboard(t, { show_history: true }, async (msg) => {
+    if (msg.service_data.entity_id === "sensor.b_last_session") throw Error("offline");
+    return result(81);
+  });
+  await flush();
+  assert.equal(c._sessions[0].duration, 81);
+  update({ toothbrush_state: state("running"), brushing_time: state(25) });
+  select("b");
+  assert.equal(c._session(false).elapsed, undefined);
+  assert.equal(c._sessions, undefined);
+  await flush();
+  assert.match(c._history(), /History could not be loaded/);
+  assert.doesNotMatch(c._history(), /1 session/);
+});
+
+test("old responses cannot overwrite a newer A → B → A request", async (t) => {
+  const pending = [];
+  const { c, select } = dashboard(t, { show_history: true },
+    () => new Promise((resolve) => pending.push(resolve)));
+  select("b");
+  select("a");
+  pending[2](result(25));
+  pending[1](result(13));
+  pending[0](result(19));
+  await flush();
+  assert.equal(c._sessions[0].duration, 25);
+});
+
+test("failed history retries once on the minute tick and same-count corrections refresh", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  let calls = 0;
+  const { c, update } = dashboard(t, { show_history: true }, async () => {
+    if (++calls === 1) throw Error("timeout");
+    return result(calls === 2 ? 19 : 20);
+  });
+  await flush();
+  update({ brushing_time: state(17) });
+  assert.equal(calls, 1);
+  t.mock.timers.tick(60000);
+  await flush();
+  assert.equal(c._sessions[0].duration, 19);
+  update({ session_history: state(0, { updated_at: start }) });
+  await flush();
+  assert.equal(c._sessions[0].duration, 20);
+  t.mock.timers.tick(60000);
+  assert.equal(calls, 3);
+});
+
+test("hold respects the original deadline across dashboard navigation", (t) => {
+  const { c, update } = dashboard(t);
+  update({ toothbrush_state: state("running"), brushing_time: state(25) });
+  update({ toothbrush_state: state("charging"), brushing_time: state(0) });
+  t.mock.timers.tick(12000);
+  c.disconnectedCallback();
+  t.mock.timers.tick(20000);
+  c.connectedCallback();
+  assert.equal(c._session(false).elapsed, 25);
+  t.mock.timers.tick(13000);
+  assert.equal(c._session(false).elapsed, undefined);
+});
+
+test("resume, simultaneous stop and summary, then a late correction", (t) => {
+  const { c, update } = dashboard(t);
+  update({ toothbrush_state: state("running"), brushing_time: state(12) });
+  update({ toothbrush_state: state("idle") });
+  t.mock.timers.tick(19000);
+  update({ toothbrush_state: state("running"), brushing_time: state(19) });
+  assert.equal(c._session(true).elapsed, 19);
+  update({ toothbrush_state: state("charging"), last_session: state(start, { duration_seconds: 20 }) });
+  assert.equal(c._session(false).elapsed, 20);
+  update({ last_session: state(start, { duration_seconds: 25 }) });
+  assert.equal(c._session(false).elapsed, 25);
+});
+
+test("passive menu requires confirmation and assumed readings never start brushing", (t) => {
+  const { c, update } = dashboard(t);
+  update({ toothbrush_state: state("selection_menu") });
+  assert.equal(c._live, false);
+  update({ toothbrush_state: state("selection_menu", { brushing_active: true }) });
+  assert.equal(c._live, true);
+  update({ toothbrush_state: state("running", { brushing_active: true, assumed_state: true }) });
+  assert.equal(c._live, false);
+});
+
+test("routine schedule survives disabled count and ignores impossible steps", (t) => {
+  const { c, update } = dashboard(t);
+  update({ toothbrush_state: state("running"), brushing_time: state(20), sector: state("sector_5"),
+    routine_length: state(120, { sector_times_seconds: [20, 40, 30, 30] }) });
+  assert.deepEqual(c._session(true).fills, [1, 0, 0, 0]);
+  assert.equal(c._session(true).step, 2);
+});
+
+test("unknown routine targets and assumed battery runtime do not imply a result", (t) => {
+  const { c, update } = dashboard(t);
+  update({ last_session: state(start, { duration_seconds: 20, target_duration_seconds: null }),
+    battery_time_remaining: state(300, { assumed_state: true }) });
+  assert.deepEqual(c._session(false).fills, [0]);
+  assert.equal(c._runtime(), undefined);
+  c._day = "2026-12-23";
+  assert.doesNotMatch(c._rows([{ key: c._day, sessions: result(20).response.sessions }], c._day), /check-circle/);
+});
+
+test("the header and chart agree when the user chooses a different time zone", async (t) => {
+  const { c } = dashboard(t, { show_history: true },
+    async () => ({ response: { sessions: [{ started_at: new Date().toISOString(), duration: 60 }] } }));
+  await flush();
+  const server = Intl.DateTimeFormat().resolvedOptions().timeZone === "Pacific/Kiritimati"
+    ? "America/New_York" : "Pacific/Kiritimati";
+  c.hass = { ...c.hass, config: { time_zone: server }, locale: { language: "en", time_zone: "local" } };
+  assert.match(c._status(false), /1 session today/);
+  assert.match(c._history(), /1 session · average 1:00/);
+});
+
+test("history markup is reused on timer ticks but refreshed on a period or day change", async (t) => {
+  const { c, update } = dashboard(t, { show_history: true }, async () => result(45));
+  await flush();
+  const markup = t.mock.method(c, "_historyMarkup");
+  c._history();
+  update({ brushing_time: state(22) });
+  c._history();
+  assert.equal(markup.mock.callCount(), 1);
+  c._days = 30;
+  assert.match(c._history(), /chart month/);
+  c._day = "2026-12-23";
+  assert.match(c._history(), /class="rows"/);
+  assert.equal(markup.mock.callCount(), 3);
+});

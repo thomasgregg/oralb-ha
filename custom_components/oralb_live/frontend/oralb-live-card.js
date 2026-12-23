@@ -443,8 +443,8 @@ function clock(seconds) {
 }
 
 /** Lengths of the pacer intervals, in order. A single interval if unknown. */
-function pacerSchedule(countState, target) {
-  const times = countState?.attributes?.sector_times_seconds;
+function pacerSchedule(countState, target, routine) {
+  const times = countState?.attributes?.sector_times_seconds ?? routine?.attributes?.sector_times_seconds;
   if (Array.isArray(times) && times.length && times.every((t) => isNumber(t) && t > 0)) {
     return times;
   }
@@ -845,14 +845,21 @@ class OralBLiveCard extends HTMLElement {
 
   connectedCallback() {
     // Day boundaries move even while the brush sleeps
-    this._tick = setInterval(() => this._render(), 60_000);
-    if (this._historyError) this._historyKey = undefined;
+    this._tick = setInterval(() => {
+      // Retry a transient failure once per revision, never on every timer update.
+      if (this._historyError && this._historyRequest && !this._historyRequest.retried) {
+        this._loadHistory(true);
+      }
+      this._render();
+    }, 60_000);
+    if (this._historyError) this._historyRequest = undefined;
     if (this._hass && this._config) this._update(true);
   }
 
   disconnectedCallback() {
     clearInterval(this._tick);
     clearTimeout(this._holdTimer);
+    this._historyRequest = undefined;
   }
 
   getCardSize() {
@@ -867,13 +874,21 @@ class OralBLiveCard extends HTMLElement {
   }
 
   _changed(old, hass) {
-    if (old.locale !== hass.locale || old.language !== hass.language) return true;
+    if (old.locale !== hass.locale || old.language !== hass.language ||
+        old.config?.time_zone !== hass.config?.time_zone || old.connection !== hass.connection) return true;
     return Object.values(this._ids).some((id) => old.states[id] !== hass.states[id]);
   }
 
   _update(registry) {
     if (registry) {
-      this._device = resolveDevice(this._hass, this._config.device_id);
+      const device = resolveDevice(this._hass, this._config.device_id);
+      if (device?.id !== this._device?.id) {
+        clearTimeout(this._holdTimer);
+        this._running = this._held = this._day = undefined;
+        this._sessions = this._historyRequest = this._chartCache = undefined;
+        this._historyError = false;
+      }
+      this._device = device;
       this._ids = this._device ? resolveEntities(this._hass, this._device.id) : {};
     }
     this._trackSession();
@@ -892,43 +907,61 @@ class OralBLiveCard extends HTMLElement {
   /** Brushing now. A retained "running" from before the signal was lost isn't. */
   get _live() {
     const state = this._state("toothbrush_state");
-    return state?.state === "running" && !state.attributes.assumed_state;
+    if (!hasValue(state) || state.attributes.assumed_state) return false;
+    return state.attributes.brushing_active ?? (state.state === "running");
   }
 
   _trackSession() {
-    const last = this._state("last_session")?.state;
+    const summary = this._state("last_session");
+    const last = hasValue(summary) ? summary.state : undefined;
+    clearTimeout(this._holdTimer);
     if (this._live) {
-      clearTimeout(this._holdTimer);
       this._held = undefined;
       this._running = {
         elapsed: toSeconds(this._state("brushing_time")) ?? this._running?.elapsed ?? 0,
-        last,
+        last: last ?? this._running?.last,
       };
-    } else if (this._running) {
-      this._held = this._running;
+      return;
+    }
+    if (this._running) {
+      this._held = { ...this._running, until: Date.now() + HOLD_MS };
       this._running = undefined;
+    }
+    if (!this._held) return;
+    // A stop and the completed result can arrive in the same HA update.
+    // Reattaching the card must not extend or lose the original deadline.
+    const remaining = this._held.until - Date.now();
+    if (remaining <= 0 || (last && last !== this._held.last)) {
+      this._held = undefined;
+    } else if (this.isConnected) {
       this._holdTimer = setTimeout(() => {
         this._held = undefined;
         this._render();
-      }, HOLD_MS);
-    } else if (this._held && this._held.last !== last) {
-      clearTimeout(this._holdTimer);
-      this._held = undefined;
+      }, remaining);
     }
   }
 
-  async _loadHistory() {
+  async _loadHistory(retry = false) {
     const { show_history: show, layout } = this._config;
     const history = this._state("session_history");
     const entity = this._ids.last_session ?? this._ids.toothbrush_state;
-    if (!show || layout === "compact" || !entity || history?.state === "unavailable") return;
+    if (!this.isConnected || !show || layout === "compact" || !entity ||
+        history?.state === "unavailable" || this._problem()) {
+      this._historyRequest = this._sessions = undefined;
+      this._historyError = history?.state === "unavailable";
+      return;
+    }
     // A corrected session changes updated_at even if the count stays the same
     const key = [
       entity, history?.state, history?.attributes.updated_at,
-      history ? "" : this._state("last_session")?.state,
+      history ? "" : this._state("last_session")?.last_updated ?? this._state("last_session")?.state,
     ].join("|");
-    if (key === this._historyKey) return;
-    this._historyKey = key;
+    const connection = this._hass.connection;
+    if (!retry && key === this._historyRequest?.key &&
+        connection === this._historyRequest.connection) return;
+    // Identity also protects A → B → A switches with identical history keys.
+    const request = { key, connection, retried: retry };
+    this._historyRequest = request;
     let sessions;
     try {
       const result = await this._hass.callWS({
@@ -939,12 +972,15 @@ class OralBLiveCard extends HTMLElement {
         return_response: true,
       });
       sessions = result.response.sessions;
+      if (!Array.isArray(sessions)) throw new Error("Invalid session list");
     } catch (err) {
+      if (request !== this._historyRequest) return;
       console.warn("Oral-B Live card: get_sessions failed", err);
+      sessions = undefined;
     }
-    if (key !== this._historyKey) return; // A newer request is on its way
+    if (request !== this._historyRequest) return;
     this._historyError = !sessions;
-    this._sessions = sessions ?? this._sessions;
+    this._sessions = sessions;
     this._render();
   }
 
@@ -1037,9 +1073,13 @@ class OralBLiveCard extends HTMLElement {
       : this._t(`state_${state.state}`) ?? prettify(state.state);
     if (!asleep && state.state === "selection_menu") return [text, mode].filter(Boolean).join(" · ");
     const today = this._state("sessions_today");
-    const count = today?.attributes.count_date && today.attributes.count_date !== dayKey(this._hass, new Date())
-      ? 0
-      : numericState(today);
+    const date = dayKey(this._hass, new Date());
+    // Sessions today uses the server calendar. Travelling users can choose local time.
+    const local = this._hass.locale?.time_zone === "local" &&
+      Intl.DateTimeFormat().resolvedOptions().timeZone !== this._hass.config?.time_zone;
+    const count = local
+      ? this._sessions?.filter((s) => dayKey(this._hass, new Date(s.started_at)) === date).length
+      : today?.attributes.count_date && today.attributes.count_date !== date ? 0 : numericState(today);
     if (count === undefined) return text;
     return `${text} · ${count ? translateCount(this._hass, "today", count) : this._t("today_none")}`;
   }
@@ -1093,7 +1133,9 @@ class OralBLiveCard extends HTMLElement {
 
   /** Brushing time left on this charge, or undefined if the handle has no estimate. */
   _runtime() {
-    const seconds = toSeconds(this._state("battery_time_remaining"));
+    const runtime = this._state("battery_time_remaining");
+    if (runtime?.attributes.assumed_state) return undefined;
+    const seconds = toSeconds(runtime);
     return seconds ? formatUnit(this._hass, Math.max(1, Math.round(seconds / 60)), "minute", "short") : undefined;
   }
 
@@ -1118,13 +1160,16 @@ class OralBLiveCard extends HTMLElement {
   /** What the dial shows: the running session, the one just finished, or the last one. */
   _session(live) {
     const count = this._state("number_of_sectors");
-    const target = toSeconds(this._state("routine_length"));
+    const routine = this._state("routine_length");
+    const target = toSeconds(routine) ?? count?.attributes.target_duration_seconds;
+    const schedule = pacerSchedule(count, target, routine);
     if (live || this._held) {
-      const times = pacerSchedule(count, target);
+      const times = schedule;
       const elapsed = (live ? this._running : this._held).elapsed;
-      const sector = live ? sectorNumber(this._state("sector")) : undefined;
+      const reported = live ? sectorNumber(this._state("sector")) : undefined;
+      const sector = reported >= 1 && reported <= times.length ? reported : undefined;
       const fills = pacerFills(times, elapsed, sector, sector && toSeconds(this._state("sector_timer")));
-      const step = sector ?? Math.min(times.length, Math.max(1, Math.ceil(fills.reduce((a, b) => a + b, 0))));
+      const step = sector ?? Math.min(times.length, 1 + fills.filter((fill) => fill === 1).length);
       return { live: true, elapsed, target, times, fills, step };
     }
     const last = this._state("last_session");
@@ -1132,14 +1177,13 @@ class OralBLiveCard extends HTMLElement {
     if (!hasValue(last) || !isNumber(elapsed)) return { times: [120], fills: [0] };
     // The session keeps its own target. The current schedule may belong to another mode.
     const own = last.attributes.target_duration_seconds ?? undefined;
-    const schedule = pacerSchedule(count, target);
     const total = schedule.reduce((sum, time) => sum + time, 0);
     const times = !own || own === total ? schedule : [own];
     return {
       elapsed,
       target: own,
       times,
-      fills: own ? pacerFills(times, elapsed) : times.map(() => 1),
+      fills: own ? pacerFills(times, elapsed) : times.map(() => 0),
       start: new Date(last.state),
       attributes: last.attributes,
     };
@@ -1207,6 +1251,19 @@ class OralBLiveCard extends HTMLElement {
     const hass = this._hass;
     const now = new Date();
     const today = dayKey(hass, now);
+    // Brushing time and pressure change every second. The chart usually doesn't.
+    const inputs = [this._sessions, this._historyError, today, this._days, this._day,
+      hass.locale, language(hass), timeZone(hass), this._state("routine_length")];
+    if (this._chartCache && inputs.every((v, i) => v === this._chartCache.inputs[i])) {
+      return this._chartCache.markup;
+    }
+    const markup = this._historyMarkup(now, today);
+    this._chartCache = { inputs, markup };
+    return markup;
+  }
+
+  _historyMarkup(now, today) {
+    const hass = this._hass;
     const days = groupByDay(hass, this._sessions ?? [], this._days, now);
     const sessions = days.flatMap((day) => day.sessions);
     const average = sessions.length
@@ -1268,7 +1325,7 @@ class OralBLiveCard extends HTMLElement {
         complete === undefined ? "" : this._t(complete ? "complete" : "early"),
         session.pressure_seconds > 0 ? `${this._t("too_hard")} ${clock(session.pressure_seconds)}` : "",
       ].filter(Boolean).join(" · ");
-      return `<div class="row${complete ? " complete" : ""}">${icon(complete === false ? "mdi:timer-outline" : "mdi:check-circle-outline")}
+      return `<div class="row${complete ? " complete" : ""}">${icon(complete ? "mdi:check-circle-outline" : "mdi:timer-outline")}
         <span class="info"><span class="primary">${esc(formatTime(this._hass, new Date(session.started_at)))}</span><span class="secondary">${esc(notes)}</span></span>
         <span class="value">${clock(session.duration)}</span></div>`;
     });
@@ -1344,8 +1401,11 @@ class OralBLiveCardEditor extends HTMLElement {
     const hass = this._hass;
     const compact = this._config.layout === "compact";
     return [
-      // Only the handle has a battery sensor, so chargers stay out of the list
-      { name: "device_id", required: true, selector: { device: { filter: { integration: DOMAIN }, entity: { integration: DOMAIN, device_class: "battery" } } } },
+      // Both Battery and Last session belong to the handle. Either can be disabled.
+      { name: "device_id", required: true, selector: { device: {
+        filter: { integration: DOMAIN },
+        entity: { integration: DOMAIN, device_class: ["battery", "timestamp"] },
+      } } },
       { type: "grid", name: "", schema: [
         { name: "name", selector: { text: {} } },
         { name: "icon", selector: { icon: { placeholder: "mdi:toothbrush-electric" } } },
