@@ -369,7 +369,9 @@ The picker test checks the registered suggestion with two handles, renamed
 and unavailable sensors, unrelated entities, an update entity and a linked charger.
 On GitHub Actions, a headless Chrome test renders the card at widths from
 150 to 540 pixels in all five languages and checks dial labels, history,
-fixed heights and the compact timer. Set `CHROME_BIN` to your Chrome executable
+automatic and fixed heights, alerts, offline states and the compact timer.
+It switches between layouts, expands a day, hides and restores history, and
+checks the editor's fit action for current and legacy dashboard options. Set `CHROME_BIN` to your Chrome executable
 to include this check locally.
 The Python tests verify idempotent static-path and frontend registration, graceful degradation when
 `http`, `frontend`, or the bundle file is unavailable, and alignment between

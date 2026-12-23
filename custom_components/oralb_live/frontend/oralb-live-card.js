@@ -89,6 +89,8 @@ const STRINGS = {
     editor_layout_compact: "Compact",
     editor_period: "History period",
     editor_show_history: "Show history",
+    fixed_height: "This card has a fixed height. Let it grow and shrink with the layout and history.",
+    fit_height: "Fit height to content",
     helper_device_id: "The toothbrush, even if you use an iO Sense charger",
     mode_daily_clean: "Daily clean",
     mode_sensitive: "Sensitive",
@@ -163,6 +165,8 @@ const STRINGS = {
     editor_layout_compact: "Kompakt",
     editor_period: "Zeitraum des Verlaufs",
     editor_show_history: "Verlauf anzeigen",
+    fixed_height: "Die Kartenhöhe ist festgelegt. Sie kann sich automatisch an Layout und Verlauf anpassen.",
+    fit_height: "Höhe an Inhalt anpassen",
     helper_device_id: "Die Zahnbürste, auch wenn du eine iO Sense Ladestation nutzt",
     mode_daily_clean: "Tägliche Reinigung",
     mode_sensitive: "Sensitiv",
@@ -237,6 +241,8 @@ const STRINGS = {
     editor_layout_compact: "Compatto",
     editor_period: "Periodo dello storico",
     editor_show_history: "Mostra lo storico",
+    fixed_height: "Questa scheda ha un’altezza fissa. Puoi adattarla automaticamente al layout e allo storico.",
+    fit_height: "Adatta altezza al contenuto",
     helper_device_id: "Lo spazzolino, anche se usi una base iO Sense",
     mode_daily_clean: "Pulizia quotidiana",
     mode_sensitive: "Delicata",
@@ -311,6 +317,8 @@ const STRINGS = {
     editor_layout_compact: "Compacte",
     editor_period: "Période de l'historique",
     editor_show_history: "Afficher l'historique",
+    fixed_height: "La hauteur de cette carte est fixe. Elle peut s’adapter à la disposition et à l’historique.",
+    fit_height: "Adapter la hauteur au contenu",
     helper_device_id: "La brosse à dents, même avec un chargeur iO Sense",
     mode_daily_clean: "Nettoyage quotidien",
     mode_sensitive: "Sensible",
@@ -385,6 +393,8 @@ const STRINGS = {
     editor_layout_compact: "Compacto",
     editor_period: "Periodo del historial",
     editor_show_history: "Mostrar historial",
+    fixed_height: "Esta tarjeta tiene una altura fija. Puedes ajustarla al diseño y al historial automáticamente.",
+    fit_height: "Ajustar altura al contenido",
     helper_device_id: "El cepillo, aunque uses un cargador iO Sense",
     mode_daily_clean: "Limpieza diaria",
     mode_sensitive: "Sensible",
@@ -642,7 +652,7 @@ function dialMarkup(times) {
 
 const STYLES = `
   :host {
-    display: block; min-width: 0; min-height: 0; height: 100%;
+    display: block; min-width: 0; min-height: 0;
     --accent: var(--primary-color);
     --radius: var(--ha-card-features-border-radius, var(--ha-border-radius-lg, 12px));
     --neutral: var(--disabled-color, #bdbdbd);
@@ -650,7 +660,10 @@ const STYLES = `
     --warning: var(--warning-color, #ffa600);
     --success: var(--success-color, #43a047);
   }
-  ha-card { display: block; box-sizing: border-box; height: 100%; overflow: auto; container-type: inline-size; }
+  ha-card { display: block; box-sizing: border-box; container-type: inline-size; }
+  /* Only an explicit row count constrains the contents. */
+  :host([fixed-height]), :host([fixed-height]) ha-card { height: 100%; }
+  :host([fixed-height]) ha-card { overflow: auto; }
   .card {
     --tile-color: var(--state-inactive-color, #9e9e9e);
     --dial-color: var(--accent);
@@ -773,7 +786,7 @@ const STYLES = `
   .day:hover, .day[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .day:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
   .bars { height: 96px; display: flex; flex-direction: column-reverse; align-items: center; gap: 2px; }
-  .bar { flex: none; box-sizing: border-box; width: 60%; max-width: 22px; min-height: 3px; border-radius: var(--ha-border-radius-sm, 4px); border: 1.5px solid var(--accent); background: color-mix(in srgb, var(--accent) 50%, transparent); }
+  .bar { flex: 0 1 auto; box-sizing: border-box; width: 60%; max-width: 22px; min-height: 3px; border-radius: var(--ha-border-radius-sm, 4px); border: 1.5px solid var(--accent); background: color-mix(in srgb, var(--accent) 50%, transparent); }
   .bar.early { background: transparent; }
   .month .bar { width: 70%; border-width: 1px; border-radius: 2px; }
   .day-label { height: 20px; line-height: 20px; text-align: center; white-space: nowrap; font-size: var(--ha-font-size-s, 12px); color: var(--secondary-text-color); overflow: visible; }
@@ -817,14 +830,15 @@ const STYLES = `
     .dial-note { grid-area: 3 / 1; margin-top: var(--ha-space-1, 4px); }
     .dial-value { font-size: min(var(--ha-font-size-5xl, 40px), 15cqi); }
     .dial-target { font-size: min(var(--ha-font-size-m, 14px), 8cqi); }
-    .card:not(.compact) .header { flex-wrap: wrap; padding-block: var(--ha-space-3, 12px); }
-    .card:not(.compact) .tile { flex-basis: 100%; }
-    .card:not(.compact) .tile-icon { display: flex; }
+    .card:not(.compact) .header { padding-block: var(--ha-space-2, 8px); }
     .card:not(.compact) .tile-info > span { white-space: normal; }
-    .header .chip { margin-inline-start: var(--ha-space-3, 12px); }
-    .compact .chip { margin: 0; padding-inline: var(--ha-space-1, 4px); }
-    .compact .chip ha-icon { display: none; }
-    .metric { padding-inline: var(--ha-space-1, 4px); text-align: center; }
+    .header .chip { padding-inline: var(--ha-space-1, 4px); }
+    .header .chip ha-icon { display: none; }
+    .session, .history, .chips, .alerts { padding-inline: var(--ha-space-3, 12px); }
+    .session, .history, .history-head { gap: var(--ha-space-2, 8px); }
+    .metric { padding: var(--ha-space-1, 4px); min-height: 44px; text-align: center; }
+    .metric.wide { flex-flow: row wrap; align-items: center; column-gap: var(--ha-space-2, 8px); }
+    .metric.wide .value { white-space: normal; }
     .row { gap: var(--ha-space-1, 4px); align-items: baseline; }
     .row ha-icon { display: none; }
     .row .primary { white-space: normal; }
@@ -849,6 +863,11 @@ const STYLES = `
 // ---------------------------------------------------------------------------
 // Card
 // ---------------------------------------------------------------------------
+
+// Match Home Assistant's precedence for current and legacy Sections options.
+function fixedRows(config) {
+  return typeof (config.grid_options ? config.grid_options.rows : config.layout_options?.grid_rows) === "number";
+}
 
 class OralBLiveCard extends HTMLElement {
   static getConfigElement() {
@@ -875,6 +894,7 @@ class OralBLiveCard extends HTMLElement {
   setConfig(config) {
     if (!config || typeof config !== "object") throw new Error("Invalid configuration");
     this._config = { ...DEFAULTS, ...config };
+    this.toggleAttribute("fixed-height", fixedRows(config));
     this._days = PERIODS.includes(Number(this._config.period)) ? Number(this._config.period) : DEFAULTS.period;
     this._day = undefined;
     this.style.setProperty("--accent", cssColor(String(this._config.color || DEFAULTS.color)));
@@ -918,9 +938,7 @@ class OralBLiveCard extends HTMLElement {
   }
 
   getGridOptions() {
-    return this._config?.layout === "compact"
-      ? { columns: 6, min_columns: 6, rows: "auto", min_rows: 1 }
-      : { columns: 12, min_columns: 6, rows: "auto", min_rows: this._config?.show_history === false ? 5 : 8 };
+    return { columns: this._config?.layout === "compact" ? 6 : 12, min_columns: 6, rows: "auto" };
   }
 
   _changed(old, hass) {
@@ -1472,6 +1490,18 @@ class OralBLiveCardEditor extends HTMLElement {
     ];
   }
 
+  _changed(config) {
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
+  }
+
+  _fitHeight() {
+    const config = this._config;
+    if (!fixedRows(config)) return;
+    this._changed(config.grid_options
+      ? { ...config, grid_options: { ...config.grid_options, rows: "auto" } }
+      : { ...config, layout_options: { ...config.layout_options, grid_rows: "auto" } });
+  }
+
   _render() {
     if (!this._hass || !this._config || !window.customElements.get("ha-form")) return;
     if (!this._form) {
@@ -1480,15 +1510,33 @@ class OralBLiveCardEditor extends HTMLElement {
       this._form.computeHelper = (schema) => translate(this._hass, `helper_${schema.name}`);
       this._form.addEventListener("value-changed", (ev) => {
         ev.stopPropagation();
-        const config = { ...ev.detail.value };
+        // A form update may omit hidden controls. Retain the period, history
+        // preference and dashboard options across layout changes.
+        const config = { ...this._config, ...ev.detail.value };
         if (config.period) config.period = Number(config.period);
         // Keep the YAML short: leave out defaults and empty values
         for (const [key, value] of Object.entries(config)) {
           if (value === "" || value === undefined || value === null || value === DEFAULTS[key]) delete config[key];
         }
-        this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
+        this._changed(config);
       });
       this.appendChild(this._form);
+      this._heightNotice = document.createElement("ha-alert");
+      this._heightNotice.narrow = true;
+      this._heightText = document.createElement("span");
+      this._fitButton = document.createElement("ha-button");
+      this._fitButton.slot = "action";
+      this._fitButton.setAttribute("appearance", "plain");
+      this._fitButton.addEventListener("click", () => this._fitHeight());
+      this._heightNotice.append(this._heightText, this._fitButton);
+    }
+    if (fixedRows(this._config)) {
+      this._heightText.textContent = translate(this._hass, "fixed_height");
+      this._fitButton.textContent = this._hass.localize?.("ui.panel.lovelace.editor.edit_card.layout.fit_content")
+        || translate(this._hass, "fit_height");
+      if (!this._heightNotice.parentNode) this.appendChild(this._heightNotice);
+    } else {
+      this._heightNotice.remove();
     }
     this._form.hass = this._hass;
     this._form.schema = this._schema();

@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 async function checkLayout() {
+  customElements.define("ha-form", class extends HTMLElement {});
   const started = new Date(Date.now() - 86400000).toISOString();
   const data = {
     devices: { brush: { id: "brush", name: "iO Series 9" } },
@@ -29,11 +30,16 @@ async function checkLayout() {
   const slot = document.body.appendChild(document.createElement("div"));
   for (const language of ["en", "de", "fr", "it", "es"]) {
     const card = document.createElement("oralb-live-card");
-    card.setConfig({ device_id: "brush" });
+    const config = { device_id: "brush", grid_options: { columns: 6 } };
+    card.setConfig(config);
     set("toothbrush_state", "idle");
     card.hass = { ...data, states: { ...data.states }, locale: { language, time_zone: "server" }, language };
     slot.append(card);
     await Promise.resolve();
+    const update = (key, state, attributes) => {
+      set(key, state, attributes);
+      card.hass = { ...card.hass, states: { ...data.states } };
+    };
     const q = (selector) => card.shadowRoot.querySelector(selector);
     const rect = (selector) => q(selector).getBoundingClientRect();
     for (const width of [150, 174, 240, 280, 360, 540]) {
@@ -45,10 +51,15 @@ async function checkLayout() {
         check(q("ha-card").scrollWidth <= q("ha-card").clientWidth, "horizontal overflow");
         check(slot.scrollHeight <= slot.clientHeight, "outgrew dashboard slot");
       };
-      for (const period of [7, 30]) {
-        q('[data-period="' + period + '"]').click();
+      const natural = () => {
         fits();
         check(q("ha-card").scrollHeight <= q("ha-card").clientHeight, "scrolling with auto height");
+        return rect("ha-card").height;
+      };
+      const full = natural();
+      for (const period of [7, 30]) {
+        q('[data-period="' + period + '"]').click();
+        check(natural() === full, "period change resized the chart");
         const title = q(".history-head .primary");
         check(title.scrollWidth <= title.clientWidth && title.clientWidth > 0, "clipped history");
         check(rect(".segmented").right <= rect(".history-head").right + 1, "period picker");
@@ -58,20 +69,77 @@ async function checkLayout() {
           check(rect(".segmented").top >= rect(".history-head .secondary").bottom, "history overlap");
         }
       }
+      q(".day.today").click();
+      check(natural() > full, "day did not expand");
+      q(".day.today").click();
+      check(natural() === full, "day did not collapse");
+      update("battery", "10");
+      check(q(".alert") && natural() > full, "alert did not fit");
+      update("battery", "93");
+      check(natural() === full, "alert left a gap");
+      card.setConfig({ ...config, show_history: false });
+      const recap = natural();
+      check(!q(".chart") && recap < full, "history gap");
+      card.setConfig({ ...config, layout: "compact" });
+      check(natural() <= 56 && !q(".history"), "compact did not shrink");
+      card.setConfig(config);
+      await Promise.resolve();
+      check(q(".chart") && natural() === full, "full layout did not return");
+      card.setConfig({ ...config, grid_options: { columns: 6, rows: 8 } });
       slot.style.height = "504px";
       fits();
       check(rect("ha-card").height <= 504, "fixed height");
       slot.style.height = "auto";
+      card.setConfig(config);
+      check(natural() === full, "fixed height persisted");
     }
     slot.style.width = "174px";
-    set("toothbrush_state", "selection_menu", { brushing_active: true });
-    card.hass = { ...card.hass, states: { ...data.states } };
+    update("toothbrush_state", "unavailable");
+    update("battery", "unavailable");
+    const last = data.states["sensor.last_session"];
+    update("last_session", "unavailable");
+    if (!q(".alert") || q("ha-card").scrollHeight > q("ha-card").clientHeight) throw Error("offline");
+    update("last_session", "unknown");
+    update("toothbrush_state", "sleeping");
+    update("battery", "93");
+    if (!q(".dial-empty") || q("ha-card").scrollWidth > q("ha-card").clientWidth) throw Error("empty recap");
+    update("last_session", last.state, last.attributes);
+    update("toothbrush_state", "selection_menu", { brushing_active: true });
     if (!q(".pressure") || q("ha-card").scrollWidth > q("ha-card").clientWidth) throw Error("live pressure");
     card.setConfig({ device_id: "brush", layout: "compact" });
     slot.style.height = "56px";
     if (!q(".header-value") || q("ha-card").scrollHeight > q("ha-card").clientHeight) throw Error("compact tile");
-    card.remove();
     slot.style.height = "auto";
+    card.setConfig(config);
+    card.remove();
+
+    // Exercise the real editor event path, including partial updates from ha-form.
+    const editor = card.constructor.getConfigElement();
+    editor.hass = card.hass;
+    const saved = Object.freeze({ columns: 6, rows: 5 });
+    let draft = { ...config, grid_options: saved, period: 30, visibility: [{ condition: "screen" }] };
+    editor.setConfig(draft);
+    document.body.append(editor);
+    editor.addEventListener("config-changed", (event) => {
+      draft = event.detail.config;
+      editor.setConfig(draft);
+    });
+    const change = (value) => editor.querySelector("ha-form").dispatchEvent(
+      new CustomEvent("value-changed", { detail: { value } }));
+    change({ show_history: false });
+    change({ layout: "compact" });
+    change({ name: "My toothbrush", color: "red" });
+    change({ layout: "full" });
+    if (draft.show_history !== false || draft.period !== 30 || draft.grid_options !== saved) throw Error("lost preferences");
+    change({ show_history: true });
+    if (editor.querySelector("ha-form").data.period !== "30") throw Error("period reset");
+    editor.querySelector("ha-button").click();
+    if (draft.grid_options.columns !== 6 || draft.grid_options.rows !== "auto" ||
+        !draft.visibility || editor.querySelector("ha-alert")) throw Error("fit action");
+    editor.setConfig({ device_id: "brush", layout_options: { grid_columns: 2, grid_rows: 3 } });
+    editor.querySelector("ha-button").click();
+    if (draft.layout_options.grid_rows !== "auto" || draft.layout_options.grid_columns !== 2) throw Error("legacy sizing");
+    editor.remove();
   }
 }
 

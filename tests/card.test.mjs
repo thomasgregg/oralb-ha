@@ -96,7 +96,7 @@ test("markup in values is escaped for text and attributes", () => {
 function dashboard(t, config = {}, callWS = async () => ({ response: { sessions: [] } })) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.parse("2026-12-23T12:00:00Z") });
   const c = Object.create(card.OralBLiveCard.prototype);
-  Object.assign(c, { isConnected: true, style: { setProperty() {} }, _ids: {}, _render() {} });
+  Object.assign(c, { isConnected: true, toggleAttribute() {}, style: { setProperty() {} }, _ids: {}, _render() {} });
   const hass = { ...hassIn("Europe/Berlin"), states: {}, entities: {}, devices: {}, callWS };
   for (const id of ["a", "b"]) {
     hass.devices[id] = { id, name: id };
@@ -300,9 +300,9 @@ test("By entity suggests the selected handle, including renamed and sleeping sen
   assert.equal(getEntitySuggestion(hass, "sensor.custom_name"), null);
 });
 
-test("Sections sizes follow the layout and leave room for history", () => {
+test("Sections uses natural height with or without history and in compact mode", () => {
   const size = (config) => card.OralBLiveCard.prototype.getGridOptions.call({ _config: config });
-  assert.deepEqual(size({}), { columns: 12, min_columns: 6, rows: "auto", min_rows: 8 });
-  assert.equal(size({ show_history: false }).min_rows, 5);
-  assert.deepEqual(size({ layout: "compact" }), { columns: 6, min_columns: 6, rows: "auto", min_rows: 1 });
+  assert.deepEqual(size({}), { columns: 12, min_columns: 6, rows: "auto" });
+  assert.deepEqual(size({ show_history: false }), size({}));
+  assert.deepEqual(size({ layout: "compact" }), { columns: 6, min_columns: 6, rows: "auto" });
 });
