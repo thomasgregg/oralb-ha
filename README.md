@@ -24,10 +24,12 @@ charger status. No Oral-B account or cloud connection is required.
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Configuration](#configuration)
-- [Cards and automations](#cards-and-automations)
+- [Cards](#cards)
   - [Oral-B Live card](#oral-b-live-card)
   - [Toothbrush Card](#toothbrush-card)
   - [Home Assistant tiles and history graph](#home-assistant-tiles-and-history-graph)
+- [Integrations and automations](#integrations-and-automations)
+  - [Family Sink](#family-sink)
   - [ADHD Toothbrush Tracker blueprint](#adhd-toothbrush-tracker-blueprint)
 - [Entities](#entities)
 - [Session history and actions](#session-history-and-actions)
@@ -215,7 +217,9 @@ The default charger/app-compatible option discovers and matches an iO Sense
 automatically. The charger must be within range of a connectable Home Assistant
 Bluetooth adapter or proxy.
 
-## Cards and automations
+<a name="cards-and-automations"></a>
+
+## Cards
 
 ### Oral-B Live card
 
@@ -339,6 +343,19 @@ cards:
 ```
 
 </details>
+
+## Integrations and automations
+
+### Family Sink
+
+[Family Sink](https://github.com/boretestprojects/family-sink) turns brushing
+into a family game. Each player can follow their progress, earn points and
+build a streak on a shared Home Assistant scoreboard.
+
+In **Add member**, open **Manual sensor selection**. Choose **Toothbrush state**
+for state and **Time** for duration from the same Oral-B Live toothbrush.
+**Battery** is optional. [Family Sink PR #1](https://github.com/boretestprojects/family-sink/pull/1)
+proposes automatic discovery of Oral-B Live toothbrushes.
 
 ### ADHD Toothbrush Tracker blueprint
 
