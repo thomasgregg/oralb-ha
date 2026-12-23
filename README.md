@@ -298,6 +298,9 @@ Follow the pacer on a mouth diagram, track morning and evening streaks
 or see today’s sessions as rings. On supported Oral-B handles, the recap
 can show the same face as the toothbrush.
 
+Thank you, [@mtheli](https://github.com/mtheli), for continually improving
+Toothbrush Card and for all your contributions to Oral-B Live!
+
 #### Add Toothbrush Card
 
 Install **Toothbrush Card** from **Settings → Marketplace**, refresh your
@@ -309,9 +312,6 @@ for layout and display options.
 
 The built-in card shows each saved session separately. [Toothbrush Card](https://github.com/mtheli/toothbrush-card#while-nobody-brushes)
 can group nearby sessions and count late-night brushing toward the previous evening.
-
-Thank you, [@mtheli](https://github.com/mtheli), for continually improving
-Toothbrush Card and for all your contributions to Oral-B Live!
 
 ### Home Assistant tiles and history graph
 
