@@ -348,14 +348,7 @@ cards:
 
 ### Family Sink
 
-[Family Sink](https://github.com/boretestprojects/family-sink) turns brushing
-into a family game. Each player can follow their progress, earn points and
-build a streak on a shared Home Assistant scoreboard.
-
-In **Add member**, open **Manual sensor selection**. Choose **Toothbrush state**
-for state and **Time** for duration from the same Oral-B Live toothbrush.
-**Battery** is optional. [Family Sink PR #1](https://github.com/boretestprojects/family-sink/pull/1)
-proposes automatic discovery of Oral-B Live toothbrushes.
+[Family Sink](https://github.com/boretestprojects/family-sink) supports Oral-B Live.
 
 ### ADHD Toothbrush Tracker blueprint
 
