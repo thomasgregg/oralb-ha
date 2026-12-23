@@ -29,7 +29,6 @@ charger status. No Oral-B account or cloud connection is required.
 - [How it works](#how-it-works)
 - [Connection options](#connection-options)
 - [Supported hardware](#supported-hardware)
-- [Comparison with Home Assistant's built-in Oral-B integration](#comparison-with-home-assistants-built-in-oral-b-integration)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Configuration](#configuration)
@@ -40,6 +39,7 @@ charger status. No Oral-B account or cloud connection is required.
   - [ADHD Toothbrush Tracker blueprint](#adhd-toothbrush-tracker-blueprint)
 - [Entities](#entities)
 - [Session history and actions](#session-history-and-actions)
+- [Comparison with Home Assistant's built-in Oral-B integration](#comparison-with-home-assistants-built-in-oral-b-integration)
 - [Known limitations](#known-limitations)
 - [Troubleshooting](#troubleshooting)
 - [Technical documentation](#technical-documentation)
@@ -48,51 +48,24 @@ charger status. No Oral-B account or cloud connection is required.
 
 ## How it works
 
-Both connection options listen for Bluetooth advertisements from the
-handle. The brush accepts only one active Bluetooth client at a time.
-Choose who uses that connection under **Configure**.
-
-| Connection option | During brushing | After brushing |
-| --- | --- | --- |
-| **Charger/app compatible** with a matched iO Sense | Home Assistant reads through the charger, leaving the brush connection to iO Sense. | The charger can forward battery readings and the brush's saved session when available. |
-| **Charger/app compatible** without a match | Home Assistant uses handle advertisements. | A connectable adapter or proxy can make brief reads from a quiet brush for battery and history. |
-| **Home Assistant direct** | Home Assistant connects to the handle for the fastest updates. The charger and phone app cannot connect to the handle at the same time. | Home Assistant builds the session summary locally. This mode does not fetch the brush's saved session record. |
-
-See the [runtime architecture](docs/protocol.md#runtime-architecture) for
-how the integration selects data sources, confirms brushing and restores history.
+As you brush, Oral-B Live uses Bluetooth readings to show elapsed time,
+pressure and pacer progress on your dashboard. When you finish, Home Assistant
+saves the session so you can review it even while the toothbrush sleeps.
 
 ## Connection options
 
-Choose the behaviour under *Settings → Devices & services → Oral-B Live →
-Configure*.
+Your toothbrush can connect to one Bluetooth client at a time. If you use
+the iO Sense display or Oral-B app, leave **Charger/app compatible** selected.
+For the fastest live updates, choose **Home Assistant direct**.
 
-### Charger/app compatible (recommended)
+<a name="chargerapp-compatible-recommended"></a>
+<a name="home-assistant-direct"></a>
 
-Choose this option to keep using the iO Sense display or Oral-B app.
-Oral-B Live automatically checks which nearby charger is paired with
-your brush. With a match, it reads through the charger.
-
-Oral-B Live requests pressure about once a second. The timer advances
-between readings and can briefly pause or correct itself on a slow
-Bluetooth connection. The brush reports the current pacer sector during
-brushing. Oral-B Live reads the full pacer schedule after brushing.
-See [bridge timing](docs/protocol.md#live-bridge-timing) for details.
-
-When live charger data is unavailable, Oral-B Live can use Bluetooth
-broadcasts from the handle. Without a matched charger, a connectable
-adapter or proxy can also make brief reads for battery and session data
-while the brush is idle.
-
-### Home Assistant direct
-
-Choose this option for the fastest updates to time, pressure, pacer,
-mode and state. Home Assistant uses the handle's only Bluetooth connection,
-so the charger display and phone app cannot connect to it at the same time.
-
-Home Assistant can stay connected while the brush is docked and reconnects
-automatically if the brush releases the connection. In this mode, session
-history comes from readings Home Assistant observes. See the
-[direct connection reference](docs/protocol.md#direct-toothbrush-ble).
+| Connection | While brushing | After brushing |
+| --- | --- | --- |
+| **Charger/app compatible** with a paired iO Sense | The charger forwards readings from the brush. | The charger can also forward the battery level and the brush’s saved session. |
+| **Charger/app compatible** without a paired charger | Home Assistant listens to Bluetooth broadcasts from the brush. | A connection-capable adapter or proxy can briefly connect to the idle brush to read its battery and saved session. |
+| **Home Assistant direct** | Home Assistant connects to the brush, occupying the connection the charger or app would use. | Home Assistant builds the session summary from the readings it received while you brushed. |
 
 <a name="protocol-and-hardware-compatibility"></a>
 
@@ -114,37 +87,6 @@ battery percentage can still be valid. Display faces also vary by handle.
 For example, the tested iO Series 5 could supply a session record but
 lacked the direct face reading (`FF0A`). See [missing smileys](#smiley-or-last-session-display-face-is-missing)
 and the [saved record formats](docs/protocol.md#retained-session-summary-ff29).
-
-## Comparison with Home Assistant's built-in Oral-B integration
-
-Home Assistant already includes an official **Oral-B** integration. Both
-integrations work locally without the Oral-B cloud, but they are intended for
-different needs.
-
-- Choose **Home Assistant Oral-B** if you want the integration included with
-  Home Assistant and only need basic live toothbrush information.
-- Choose **Oral-B Live** if you use an iO Sense charger, want completed-session
-  history, need the additional brush diagnostics, or want to choose whether
-  Home Assistant or the charger/app owns the brush connection.
-
-| What matters to you | Home Assistant Oral-B | Oral-B Live |
-| --- | --- | --- |
-| Installation | Included with Home Assistant | Home Assistant Marketplace or manual installation |
-| Live brushing | Time, pressure, timed pacer sector, mode and state when broadcast by the brush | The same card-compatible values through the charger or a direct brush connection |
-| Dashboard cards | Home Assistant cards and [Toothbrush Card](#toothbrush-card) | Includes the [Oral-B Live card](#oral-b-live-card) and also works with Home Assistant cards and [Toothbrush Card](#toothbrush-card) |
-| Completed sessions | Not provided | Last session, duration, sessions today and up to 30 days of [local history](#get-completed-sessions) |
-| Detailed session result | Not available | Actual duration, mode, target, pressure summary, ending battery and session ID where supported |
-| Battery | Percentage | Percentage plus estimated brushing runtime remaining on the current charge, voltage, signed current and temperature where supported |
-| Additional brush information | Basic toothbrush information | Smiley, brush-head remainder, pacer setup, target duration and additional iO modes |
-| iO Sense charger | Not exposed | Separate charger device with connection, display, light, clock, Wi-Fi and transport diagnostics |
-| Works while using the Oral-B app or charger display | Normally, because it mainly listens for broadcasts | Yes in **Charger/app compatible** mode only |
-| Connection choice | Automatic | **Charger/app compatible** or **Home Assistant direct** |
-| Oral-B cloud required | No | No |
-| Changes brush or charger settings | No | Read-only |
-
-Only one integration should manage a given toothbrush in Home Assistant.
-Disable the other config entry for that brush to avoid duplicate devices,
-entities and Bluetooth work.
 
 ## Requirements
 
@@ -275,7 +217,7 @@ inside that folder. Restart Home Assistant.
    duplicate entities and competing Bluetooth activity.
 2. Wake the toothbrush by pressing its button.
 3. Add or confirm **Oral-B Live** under *Settings → Devices & services*.
-4. Open **Configure** and choose one of the two connection options.
+4. Open **Configure** and select your [connection option](#connection-options).
 
 The default charger/app-compatible option discovers and matches an iO Sense
 automatically. The charger must be within range of a connectable Home Assistant
@@ -285,8 +227,10 @@ Bluetooth adapter or proxy.
 
 ### Oral-B Live card
 
-The **Oral-B Live card** comes with the integration. Follow your brushing
-progress in real time, review your last session and explore up to 30 days
+The **Oral-B Live card** comes with the integration. Thanks to
+[@fabioscarparo](https://github.com/thomasgregg/oralb-ha/pull/85) for contributing it.
+
+Follow your brushing progress in real time, review your last session and explore up to 30 days
 of [local history](#session-history-and-actions) without Home Assistant Recorder.
 
 <p align="center">
@@ -348,87 +292,34 @@ device_id: <your_toothbrush_device_id>
 ### Toothbrush Card
 
 [Toothbrush Card](https://github.com/mtheli/toothbrush-card) by
-[@mtheli](https://github.com/mtheli) is the better choice if you use several
-toothbrush integrations or want more features and layout options.
-It supports Oral-B Live, Home Assistant’s built-in Oral-B integration,
-Philips Sonicare, Xiaomi, Laifen, quip and Oclean.
+[@mtheli](https://github.com/mtheli) is the better choice if you use multiple
+toothbrush integrations or want more features and layout options. It works
+with Oral-B Live, Home Assistant’s built-in Oral-B integration, Philips
+Sonicare, Xiaomi, Laifen, quip and Oclean.
 
 <p align="center">
-  <img src="docs/images/toothbrush-card.png" alt="Toothbrush Card showing an Oral-B Live brushing session" width="600">
+  <img src="https://raw.githubusercontent.com/mtheli/toothbrush-card/f6a32c43ed554fff3452e21c041c7a5e4c81ab15/screenshots/IntegrationOralB.png" width="32%" alt="Oral-B iO showing the current pacer interval on a mouth diagram">
+  <img src="https://raw.githubusercontent.com/mtheli/toothbrush-card/f6a32c43ed554fff3452e21c041c7a5e4c81ab15/screenshots/WeekView.png" width="32%" alt="Weekly view with morning and evening sessions and a recap">
+  <img src="https://raw.githubusercontent.com/mtheli/toothbrush-card/f6a32c43ed554fff3452e21c041c7a5e4c81ab15/screenshots/TodayView.png" width="32%" alt="Today’s sessions shown as progress rings">
   <br>
-  <sub>Live brushing progress and session recap in Toothbrush Card</sub>
+  <sub>Live pacer on Oral-B iO · Weekly history and daily rings on Philips Sonicare</sub>
 </p>
 
-Follow the pacer on a mouth diagram, build a streak by brushing morning
-and evening, or show today’s sessions as rings. You can also choose which readings
-appear in chips and corners. On supported Oral-B handles the recap can
-show the same face you see on the toothbrush.
+Follow the pacer on a mouth diagram, track morning and evening streaks
+or see today’s sessions as rings. On supported Oral-B handles, the recap
+can show the same face as the toothbrush.
 
 #### Add Toothbrush Card
 
-1. Install **Toothbrush Card** separately from **Settings → Marketplace** and refresh your dashboard.
-2. Open **Edit dashboard → Add card → Toothbrush Card** and select the Oral-B Live **toothbrush** device.
-
-<details>
-<summary>YAML configuration and pacer settings</summary>
-
-For YAML, replace the placeholder with your toothbrush’s device ID.
-
-```yaml
-type: custom:toothbrush-card
-device_id: <your_toothbrush_device_id>
-```
-
-Leave the sector count on **Auto** to follow the handle’s timed prompts.
-On Oral-B Live, the highlighted area represents the current pacer interval.
-It does not measure where the brush is in your mouth. If the highlight stalls,
-check **Pacer sector** and **Pacer sector count** while the motor runs.
-
-</details>
+Install **Toothbrush Card** from **Settings → Marketplace**, refresh your
+dashboard and select your toothbrush in the card editor.
+See the [Toothbrush Card guide](https://github.com/mtheli/toothbrush-card#configuration)
+for layout and display options.
 
 <a name="why-session-totals-can-differ"></a>
 
-<details>
-<summary>Why session totals can differ</summary>
-
-Toothbrush Card combines Oral-B Live’s saved sessions with Home Assistant
-Recorder history for its weekly view. By default it groups runs up to five
-minutes apart in the same morning or evening, skips runs shorter than ten
-seconds and counts sessions before 03:00 toward the previous evening.
-Oral-B Live counts each day from midnight.
-
-Tap a day to see its sessions, or set `idle_view: today` for rings.
-Set `merge_touch_ups: false` to keep separate runs apart. For more options,
-see [Toothbrush Card settings](https://github.com/mtheli/toothbrush-card#configuration)
-and the [Oral-B Live entity mapping](docs/protocol.md#toothbrush-card-entity-mapping).
-
-</details>
-
-<a name="brush-head-countdown"></a>
-
-<details>
-<summary>Brush-head countdown</summary>
-
-On supported handles you can display days left, brushing hours left or both.
-Both sensors are disabled by default.
-
-1. Open **Settings → Devices & services → Oral-B Live** and select the
-   **toothbrush** device.
-2. Expand the disabled entities. Enable **Brush head remaining** for days,
-   **Brush head brushing time remaining** for hours, or both.
-3. In the card editor, place the readings in chips or corners. To show both
-   alongside the battery in YAML, add these readings to your card layout.
-
-```yaml
-layout:
-  chips: [battery, brush_head, head_time]
-```
-
-If a counter is missing, check that the handle has reported a value and
-that its refill reminder is active. The card hides unknown or unavailable
-readings and counters with `refill_state: off`.
-
-</details>
+The built-in card shows each saved session separately. [Toothbrush Card](https://github.com/mtheli/toothbrush-card#while-nobody-brushes)
+can group nearby sessions and count late-night brushing toward the previous evening.
 
 ### Home Assistant tiles and history graph
 
@@ -475,6 +366,8 @@ for exact names, units and when each reading is available.
 <a name="data-sources-and-fallbacks"></a>
 
 ### Toothbrush device
+
+<a name="brush-head-countdown"></a>
 
 | Entity | Description |
 | --- | --- |
@@ -734,6 +627,27 @@ even when the count stays the same. Removing the brush integration entry
 deletes its local history. Recorder has separate retention settings.
 
 </details>
+
+## Comparison with Home Assistant's built-in Oral-B integration
+
+Both integrations work locally. Home Assistant’s built-in **Oral-B** covers
+basic live readings. **Oral-B Live** adds the dashboard card, saved sessions,
+iO Sense support and more diagnostics.
+
+| What matters to you | Home Assistant Oral-B | Oral-B Live |
+| --- | --- | --- |
+| Installation | Included with Home Assistant | Home Assistant Marketplace or manual installation |
+| Live brushing | Time, pressure, timed pacer sector, mode and state when broadcast by the brush | The same card-compatible values through the charger or a direct brush connection |
+| Dashboard cards | Home Assistant cards and [Toothbrush Card](#toothbrush-card) | Includes the [Oral-B Live card](#oral-b-live-card) and also works with Home Assistant cards and [Toothbrush Card](#toothbrush-card) |
+| Completed sessions | Not provided | Last session, duration, sessions today and up to 30 days of [local history](#get-completed-sessions) |
+| Detailed session result | Not available | Actual duration, mode, target, pressure summary, ending battery and session ID where supported |
+| Battery | Percentage | Percentage plus estimated brushing runtime remaining on the current charge, voltage, signed current and temperature where supported |
+| Additional brush information | Basic toothbrush information | Smiley, brush-head remainder, pacer setup, target duration and additional iO modes |
+| iO Sense charger | Not exposed | Separate charger device with connection, display, light, clock, Wi-Fi and transport diagnostics |
+| Works while using the Oral-B app or charger display | Normally, because it mainly listens for broadcasts | Yes in **Charger/app compatible** mode only |
+| Connection choice | Automatic | **Charger/app compatible** or **Home Assistant direct** |
+| Oral-B cloud required | No | No |
+| Changes brush or charger settings | No | Read-only |
 
 ## Known limitations
 
