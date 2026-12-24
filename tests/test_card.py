@@ -126,3 +126,51 @@ def test_brushing_attribute_follows_confirmed_menu_sessions(tmp_path):
         await brush.async_stop()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("mode", ["live", "charger_priority"])
+def test_face_expires_on_confirmed_brushing_and_survives_pause_reload(tmp_path, mode):
+    """The result stays with its record, but dashboards must not replay it."""
+    from homeassistant.helpers import restore_state
+
+    from tests.test_coordinator_sessions import _advertisement, _payload
+    from tests.test_sensor_restart import _add, _brush, _home, _previous_run, _state, _update
+
+    async def exercise():
+        await _previous_run(
+            tmp_path, "last_session", "2026-12-01T10:00:00+00:00",
+            duration_seconds=121, display_face="special_5",
+        )
+        brush = _brush(await _home(tmp_path), mode)
+        summary = await _add(brush, "last_session")
+        assert _state(summary).attributes["display_face_current"] is True
+
+        async def sample(raw, seconds, face=0):
+            brush._parse_advertisement(_advertisement(_payload(raw, seconds, face=face)))
+            await _update(brush)
+            return _state(summary).attributes
+
+        with patch.object(brush, "_maybe_schedule_sync"), patch.object(brush, "_schedule_connect"):
+            assert (await sample(8, 0))["display_face_current"] is True
+            assert (await sample(3, 10))["display_face_current"] is False
+            paused = await sample(2, 15)
+            assert paused["display_face"] == "special_5"
+            assert paused["display_face_current"] is False
+            await restore_state.RestoreStateData.async_save_persistent_states(brush.hass)
+            other = _brush(await _home(tmp_path), mode)
+            restored = await _add(other, "last_session")
+            assert _state(restored).attributes["display_face"] == "special_5"
+            assert _state(restored).attributes["display_face_current"] is False
+            await other.async_stop()
+
+            assert brush._finalize_pending_session()
+            await _update(brush)
+            assert _state(summary).attributes["display_face"] is None
+            assert _state(summary).attributes["display_face_current"] is False
+            late = await sample(2, 15, face=4)
+            assert late["display_face"] == "special_4"
+            assert late["display_face_current"] is True
+            assert (await sample(4, 0))["display_face_current"] is True
+        await brush.async_stop()
+
+    asyncio.run(exercise())

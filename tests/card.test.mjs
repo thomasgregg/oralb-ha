@@ -239,7 +239,7 @@ test("display codes show the face matched on real handles, or nothing", () => {
   assert.equal(face("special_6", "tongue_clean"), "smile");
   assert.equal(face("special_9", "tongue_clean"), "stars");
   assert.equal(face("special_5", "tongue_clean"), "smile");
-  for (const code of ["off", null, undefined, "special_7", "special_8", "special_9", "special_12"]) {
+  for (const code of ["off", null, undefined, "special_7", "special_8", "special_9", "special_12", "constructor", "__proto__", ["special_5"]]) {
     assert.equal(face(code), undefined, String(code));
   }
   // Without a known brushing mode, special_6 could be either face
@@ -265,8 +265,81 @@ test("the smiley belongs to the last session and leaves while brushing or paused
   update({ last_session: state("2026-12-23T10:05:00Z", { duration_seconds: 25, mode: "daily_clean", display_face: null }) });
   assert.equal(c._session(false).elapsed, 25);
   assert.equal(c._faceButton(c._session(false)), "");
-  update({ last_session: last("special_6") });
+  // A late face update belongs to the new timestamp, never to the earlier run.
+  update({ last_session: state("2026-12-23T10:05:00Z", { duration_seconds: 25, mode: "daily_clean", display_face: "special_6" }) });
   assert.match(c._faceButton(c._session(false)), /Last session: Star eyes/);
+});
+
+const recap = (when, display_face, extra = {}) => state(when, {
+  duration_seconds: 120, mode: "daily_clean", display_face, ...extra,
+});
+
+test("no old face after a missing timer, pause, timeout or stale replay", (t) => {
+  const { c, update } = dashboard(t);
+  const current = () => c._session(c._live).face;
+  update({ last_session: recap(start, "special_5") });
+  assert.equal(current(), "smile");
+  update({ toothbrush_state: state("running"), brushing_time: state("unavailable") });
+  update({ toothbrush_state: state("idle") });
+  assert.equal(current(), undefined);
+  assert.equal(c._session(false).elapsed, 120); // Other recap data stays intact.
+  update({ toothbrush_state: state("running"), brushing_time: state(18) });
+  update({ toothbrush_state: state("idle") });
+  t.mock.timers.tick(45001);
+  assert.equal(current(), undefined);
+  update({ last_session: state("unavailable") });
+  update({ last_session: recap("2026-12-23T11:00:00+01:00", "special_6") });
+  assert.equal(current(), undefined);
+  update({ last_session: recap("2026-12-23T11:59:30Z", "special_9", { mode: "tongue_clean" }) });
+  assert.equal(current(), "stars");
+});
+
+test("a reopened dashboard respects the handle’s result even when a session resumes with the same start", (t) => {
+  const { c, update, select } = dashboard(t);
+  const current = () => c._session(c._live).face;
+  const previous = recap(start, "special_5", { display_face_current: false });
+  update({ last_session: previous, toothbrush_state: state("charging") });
+  assert.equal(current(), undefined);
+  update({ toothbrush_state: state("selection_menu", { brushing_active: true }), brushing_time: state(125) });
+  update({ toothbrush_state: state("idle") });
+  t.mock.timers.tick(60000);
+  assert.equal(current(), undefined);
+  update({ last_session: recap(start, "special_6", { duration_seconds: 130, display_face_current: true }) });
+  assert.equal(current(), "stars");
+  update({ toothbrush_state: state("unavailable") });
+  assert.equal(current(), "stars");
+  select("b");
+  update({ last_session: recap(start, "standard") });
+  assert.equal(current(), "sad");
+  select("a");
+  assert.equal(current(), "stars");
+});
+
+test("both layouts share the switch, preserve session data and accept late results", (t) => {
+  const { c, update } = dashboard(t);
+  const summary = recap(start, "special_10", { display_face_current: true });
+  update({ last_session: summary });
+  for (const layout of ["compact", "full"]) {
+    for (const show_smiley of [false, true]) {
+      c.setConfig({ device_id: "a", layout, show_history: false, show_smiley });
+      const session = c._session(false);
+      assert.equal(session.face, show_smiley ? "stars" : undefined);
+      assert.equal(session.attributes, summary.attributes);
+      const button = c._faceButton(session);
+      if (show_smiley) {
+        const path = button.match(/<path d="([^"]+)"/)[1];
+        assert.match(path, /M8\.30,6\.40.*M15\.70,6\.40/);
+      } else assert.equal(button, "");
+    }
+  }
+  update({ toothbrush_state: state("running"), brushing_time: state(29) });
+  const next = "2026-12-23T11:59:30Z";
+  update({ toothbrush_state: state("charging"), last_session: recap(next, null, { display_face_current: false }) });
+  assert.equal(c._session(false).face, undefined);
+  update({ last_session: recap(next, "special_6", { mode: "tongue_clean", display_face_current: true }) });
+  assert.equal(c._session(false).face, "smile");
+  update({ last_session: recap(next, null) });
+  assert.equal(c._session(false).face, undefined);
 });
 
 test("the header and chart agree when the user chooses a different time zone", async (t) => {
@@ -543,4 +616,11 @@ test("the brush-head chip reads the days sensor when the brushing time sensor is
   assert.match(c._chips(), /0 days/);
   update({ refill_days: days(0, "off", 18493) });
   assert.equal(c._chips(), "");
+});
+
+test("an unavailable brush-head timer leaves the chip linked to the fallback sensor", (t) => {
+  const { c, update } = dashboard(t);
+  update({ refill_days: days(0, "snooze", 1800), refill_brushing_time: state("unavailable") });
+  assert.match(c._chips(), /30 minutes of brushing/);
+  assert.match(c._chips(), /data-more-info="refill_days"/);
 });

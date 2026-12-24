@@ -26,6 +26,19 @@ The tests use simulated Bluetooth devices and proxy slots. Missing Home
 Assistant dependencies fail test collection so coordinator and session
 tests cannot silently disappear from the results.
 
+## Oral-B Live card
+
+```bash
+.venv-test/bin/python -m pytest tests/test_card.py -q
+CHROME_BIN=google-chrome node --test tests/card.test.mjs
+```
+
+The Python tests simulate direct and iO Sense sessions, including a restart
+during a pause and a late face notification. The JavaScript tests cover
+session transitions and missing readings. The browser test renders both
+layouts in five languages at 12 widths from 150 to 540 px and exercises
+the editor and tap targets. Outside CI, omitting `CHROME_BIN` skips that test.
+
 ## Issue 63: sensor restoration
 
 ```bash

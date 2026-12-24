@@ -272,6 +272,7 @@ class OralBLiveCoordinator:
             "last_session_duration": None,
             "last_session_mode": None,
             "last_session_display_face": None,
+            "last_session_face_current": None,
             "last_session_display_face_source": None,
             "last_session_sectors": None,
             "last_session_high_pressure": None,
@@ -2979,6 +2980,10 @@ class OralBLiveCoordinator:
         if self._session_generation_marked:
             return
         self._session_generation_marked = True
+        # Keep the historical face intact for automations. Retire it for all
+        # dashboards when brushing is confirmed, even if the timer is missing.
+        if self._session_active and self._session_confirmed:
+            self.data["last_session_face_current"] = False
         if self.mode == CONNECTION_MODE_LIVE:
             return
         self._session_generation += 1
@@ -3071,6 +3076,10 @@ class OralBLiveCoordinator:
             )
         else:
             self.data["last_session_mode"] = pending.mode
+        # A previous stop can finalize while the next run is already active.
+        self.data["last_session_face_current"] = not (
+            self._session_active and self._session_confirmed
+        )
         self.data["last_session_display_face"] = pending.display_face
         self.data["last_session_display_face_source"] = pending.display_face_source
         previous_sectors = self.data.get("last_session_sectors")
@@ -3379,6 +3388,7 @@ class OralBLiveCoordinator:
         self._session_confirmed = True
         self._session_generation_marked = True
         self._session_already_counted = True
+        self.data["last_session_face_current"] = False
         same_published_session = self.data.get("last_session_start") == recent.start
         self._session_base_display_face = (
             self.data.get("last_session_display_face")

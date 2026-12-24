@@ -258,6 +258,10 @@ Open **Edit dashboard → Add card**.
 
 An outlined bar marks a session that ended before its target.
 
+On supported handles, the smiley shows the result your toothbrush reported.
+It disappears when you start brushing again. Tap it to open **Last session**.
+You can turn off **Show last session smiley** in the visual editor.
+
 The card and its visual editor support English, French, German, Italian and Spanish.
 
 <a name="card-settings"></a>
@@ -279,6 +283,7 @@ device_id: <your_toothbrush_device_id>
 | `icon` | `mdi:toothbrush-electric` | Header icon |
 | `color` | `primary` | Home Assistant color name (for example `teal`) or any CSS color value |
 | `layout` | `full` | `full`, or `compact` for a single-row tile with a linear pacer bar |
+| `show_smiley` | `true` | Show the last session smiley in either layout when available |
 | `show_history` | `true` | Show the session history chart in the `full` layout |
 | `period` | `7` | Default history window in days (`7` or `30`) |
 

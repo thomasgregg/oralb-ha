@@ -14,7 +14,7 @@ const EDITOR_TYPE = "oralb-live-card-editor";
 const DOMAIN = "oralb_live";
 const DOCS_URL = "https://github.com/thomasgregg/oralb-ha#oral-b-live-card";
 
-const DEFAULTS = { layout: "full", color: "primary", period: 7, show_history: true };
+const DEFAULTS = { layout: "full", color: "primary", period: 7, show_history: true, show_smiley: true };
 const PERIODS = [7, 30]; // The integration keeps 30 days
 const LOW_BATTERY = 20;
 const HEAD_WARNING_DAYS = 7;
@@ -98,6 +98,7 @@ const STRINGS = {
     editor_layout_full: "Full",
     editor_layout_compact: "Compact",
     editor_period: "History period",
+    editor_show_smiley: "Show last session smiley",
     editor_show_history: "Show history",
     fixed_height: "This card has a fixed height. Let it grow and shrink with the layout and history.",
     fit_height: "Fit height to content",
@@ -184,6 +185,7 @@ const STRINGS = {
     editor_layout_full: "Vollständig",
     editor_layout_compact: "Kompakt",
     editor_period: "Zeitraum des Verlaufs",
+    editor_show_smiley: "Smiley der letzten Sitzung anzeigen",
     editor_show_history: "Verlauf anzeigen",
     fixed_height: "Die Kartenhöhe ist festgelegt. Sie kann sich automatisch an Layout und Verlauf anpassen.",
     fit_height: "Höhe an Inhalt anpassen",
@@ -270,6 +272,7 @@ const STRINGS = {
     editor_layout_full: "Completo",
     editor_layout_compact: "Compatto",
     editor_period: "Periodo dello storico",
+    editor_show_smiley: "Mostra la faccina dell’ultima sessione",
     editor_show_history: "Mostra lo storico",
     fixed_height: "Questa scheda ha un’altezza fissa. Puoi adattarla automaticamente al layout e allo storico.",
     fit_height: "Adatta altezza al contenuto",
@@ -356,6 +359,7 @@ const STRINGS = {
     editor_layout_full: "Complète",
     editor_layout_compact: "Compacte",
     editor_period: "Période de l'historique",
+    editor_show_smiley: "Afficher le smiley de la dernière session",
     editor_show_history: "Afficher l'historique",
     fixed_height: "La hauteur de cette carte est fixe. Elle peut s’adapter à la disposition et à l’historique.",
     fit_height: "Adapter la hauteur au contenu",
@@ -442,6 +446,7 @@ const STRINGS = {
     editor_layout_full: "Completo",
     editor_layout_compact: "Compacto",
     editor_period: "Periodo del historial",
+    editor_show_smiley: "Mostrar la carita de la última sesión",
     editor_show_history: "Mostrar historial",
     fixed_height: "Esta tarjeta tiene una altura fija. Puedes ajustarla al diseño y al historial automáticamente.",
     fit_height: "Ajustar altura al contenido",
@@ -679,7 +684,8 @@ const STAR_EYES = "M12,17.5C14.33,17.5 16.3,16.04 17.11,14H6.89C7.69,16.04 9.67,
 const sessionFace = (attributes) => {
   const mode = attributes?.mode;
   const faces = mode === "tongue_clean" ? TONGUE_CLEAN_FACES : BRUSHING_MODES.has(mode) ? BRUSHING_FACES : FACES;
-  return faces[attributes?.display_face];
+  const code = attributes?.display_face;
+  return typeof code === "string" && Object.hasOwn(faces, code) ? faces[code] : undefined;
 };
 
 const faceIcon = (face) => FACE_ICONS[face]
@@ -1066,6 +1072,7 @@ class OralBLiveCard extends HTMLElement {
       if (device?.id !== this._device?.id) {
         clearTimeout(this._holdTimer);
         this._running = this._held = this._day = undefined;
+        this._previousStart = undefined;
         this._sessions = this._historyRequest = this._chartCache = undefined;
         this._historyError = false;
       }
@@ -1100,6 +1107,9 @@ class OralBLiveCard extends HTMLElement {
     const last = hasValue(summary) ? summary.state : undefined;
     clearTimeout(this._holdTimer);
     if (this._live) {
+      // Remember the previous recap independently of the short timer hold.
+      // Older snapshots can lack display_face_current during a reconnect.
+      if (!this._running && last) this._previousStart = Date.parse(last);
       this._held = undefined;
       this._running = {
         elapsed: toSeconds(fresh(this._state("brushing_time"))),
@@ -1314,8 +1324,7 @@ class OralBLiveCard extends HTMLElement {
   }
 
   /** Compact has no recap, so the smiley says which session it belongs to. */
-  _faceButton({ attributes }) {
-    const face = sessionFace(attributes);
+  _faceButton({ face }) {
     if (!face) return "";
     const label = esc(`${this._t("last_session")}: ${this._t(`face_${face}`)}`);
     return `<button class="face" data-focus="face" data-more-info="last_session" title="${label}" aria-label="${label}">${faceIcon(face)}</button>`;
@@ -1381,7 +1390,7 @@ class OralBLiveCard extends HTMLElement {
     if (head !== undefined) {
       // Once the calendar days are used up, only the brushing time still counts down
       const time = head > 0 ? undefined : this._headTime();
-      const key = time && this._ids.refill_brushing_time ? "refill_brushing_time" : "refill_days";
+      const key = time && hasValue(this._state("refill_brushing_time")) ? "refill_brushing_time" : "refill_days";
       chips.push(chip(key, "mdi:toothbrush", this._t("head"), time ?? formatUnit(this._hass, Math.max(0, head), "day")));
     }
     return chips.join("");
@@ -1412,6 +1421,8 @@ class OralBLiveCard extends HTMLElement {
     }
     // The session keeps its own target. The current schedule may belong to another mode.
     const own = last.attributes.target_duration_seconds ?? undefined;
+    const current = last.attributes.display_face_current ??
+      (!isNumber(this._previousStart) || start.getTime() > this._previousStart);
     const total = schedule.reduce((sum, time) => sum + time, 0);
     const times = !own || own === total ? schedule : [own];
     return {
@@ -1421,11 +1432,12 @@ class OralBLiveCard extends HTMLElement {
       fills: own ? pacerFills(times, elapsed) : times.map(() => 0),
       start,
       attributes: last.attributes,
+      face: this._config.show_smiley && current ? sessionFace(last.attributes) : undefined,
     };
   }
 
   _renderDial(session, hard) {
-    const { elapsed, target, times, fills, step, live, start, attributes } = session;
+    const { elapsed, target, times, fills, step, live, start, face } = session;
     this._patch("dial", dialMarkup(times));
     this.shadowRoot.querySelectorAll(".dial .fill").forEach((path, index) => {
       path.style.strokeDasharray = `${(fills[index] * 100).toFixed(2)} 200`;
@@ -1451,7 +1463,6 @@ class OralBLiveCard extends HTMLElement {
       return;
     }
     const day = formatDayName(this._hass, dayKey(this._hass, start), dayKey(this._hass, new Date()));
-    const face = sessionFace(attributes);
     const smiley = face
       ? `<span class="face" role="img" aria-label="${esc(this._t(`face_${face}`))}">${faceIcon(face)}</span>`
       : "";
@@ -1669,6 +1680,7 @@ class OralBLiveCardEditor extends HTMLElement {
       ] },
       { name: "color", selector: { ui_color: {} } },
       { name: "layout", selector: { select: { mode: "dropdown", options: ["full", "compact"].map((value) => ({ value, label: translate(hass, `editor_layout_${value}`) })) } } },
+      { name: "show_smiley", selector: { boolean: {} } },
       ...(compact ? [] : [{ name: "show_history", selector: { boolean: {} } }]),
       ...(compact || this._config.show_history === false ? [] : [
         { name: "period", selector: { select: { mode: "dropdown", options: PERIODS.map((days) => ({ value: String(days), label: formatUnit(hass, days, "day") })) } } },

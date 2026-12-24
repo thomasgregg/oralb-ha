@@ -779,6 +779,7 @@ class OralBLiveSensor(RestoreSensor):
                     "last_session_duration": last.attributes.get("duration_seconds"),
                     "last_session_mode": last.attributes.get("mode"),
                     "last_session_display_face": last.attributes.get("display_face"),
+                    "last_session_face_current": last.attributes.get("display_face_current"),
                     "last_session_display_face_source": last.attributes.get(
                         "display_face_source"
                     ),
@@ -891,6 +892,10 @@ class OralBLiveSensor(RestoreSensor):
                 "duration_seconds": data.get("last_session_duration"),
                 "mode": data.get("last_session_mode"),
                 "display_face": data.get("last_session_display_face"),
+                "display_face_current": (
+                    data.get("last_session_display_face") is not None
+                    and data.get("last_session_face_current") is not False
+                ),
                 "display_face_source": data.get("last_session_display_face_source"),
                 "quadrants_covered": data.get("last_session_sectors"),
                 "high_pressure_events": data.get("last_session_high_pressure"),
