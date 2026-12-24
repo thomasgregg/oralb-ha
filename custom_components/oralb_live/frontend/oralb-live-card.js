@@ -654,9 +654,14 @@ const icon = (name) => `<ha-icon icon="${esc(name)}"></ha-icon>`;
 // A code nobody has matched yet shows nothing, because a wrong face is a wrong verdict.
 const FACES = {
   standard: "sad", special_2: "neutral", special_3: "neutral", special_4: "content",
-  special_5: "smile", special_6: "stars", special_10: "stars", special_11: "medal",
+  special_5: "smile", special_10: "stars", special_11: "medal",
 };
+// These codes change with the mode, so they show nothing when the mode is unknown.
+const BRUSHING_FACES = { ...FACES, special_6: "stars" };
 const TONGUE_CLEAN_FACES = { ...FACES, special_6: "smile", special_9: "stars" };
+const BRUSHING_MODES = new Set([
+  "daily_clean", "sensitive", "gum_care", "whiten", "intense", "super_sensitive", "smart_adapt", "gentle_white",
+]);
 const FACE_ICONS = {
   sad: "mdi:emoticon-sad-outline", neutral: "mdi:emoticon-neutral-outline",
   content: "mdi:emoticon-happy-outline", smile: "mdi:emoticon-outline", medal: "mdi:medal-outline",
@@ -666,8 +671,11 @@ const STAR_EYES = "M12,17.5C14.33,17.5 16.3,16.04 17.11,14H6.89C7.69,16.04 9.67,
   + "M8.30,6.40L9.09,8.21L11.06,8.40L9.58,9.72L10.00,11.65L8.30,10.65L6.60,11.65L7.02,9.72L5.54,8.40L7.51,8.21ZM15.70,6.40L16.49,8.21L18.46,8.40L16.98,9.72L17.40,11.65L15.70,10.65L14.00,11.65L14.42,9.72L12.94,8.40L14.91,8.21Z";
 
 /** The result the handle showed after a session, or undefined if it had none. */
-const sessionFace = (attributes) =>
-  (attributes?.mode === "tongue_clean" ? TONGUE_CLEAN_FACES : FACES)[attributes?.display_face];
+const sessionFace = (attributes) => {
+  const mode = attributes?.mode;
+  const faces = mode === "tongue_clean" ? TONGUE_CLEAN_FACES : BRUSHING_MODES.has(mode) ? BRUSHING_FACES : FACES;
+  return faces[attributes?.display_face];
+};
 
 const faceIcon = (face) => FACE_ICONS[face]
   ? icon(FACE_ICONS[face])

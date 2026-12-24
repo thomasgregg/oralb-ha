@@ -241,6 +241,11 @@ test("display codes show the face matched on real handles, or nothing", () => {
   for (const code of ["off", null, undefined, "special_7", "special_8", "special_9", "special_12"]) {
     assert.equal(face(code), undefined, String(code));
   }
+  // Without a known brushing mode, special_6 could be either face
+  for (const mode of [null, undefined, "unknown", "off", "settings", "mode_13"]) {
+    assert.equal(card.sessionFace({ display_face: "special_6", mode }), undefined, String(mode));
+    assert.equal(card.sessionFace({ display_face: "special_5", mode }), "smile", String(mode));
+  }
   assert.equal(card.sessionFace(undefined), undefined);
 });
 
