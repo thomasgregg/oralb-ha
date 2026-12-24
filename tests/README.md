@@ -367,7 +367,8 @@ clocks and service responses to exercise multi-brush switching, stale replies,
 retries, delayed summaries, dashboard navigation and history updates.
 Regression cases cover reconnects on the same connection, interrupted
 requests, reattaching a card 50 times, disabled summary sensors, missing
-timers, assumed pressure and the German pressure labels. The Chrome test
+timers, assumed pressure and the German pressure labels. Smiley tests cover
+every display code, Tongue Clean and brushing or pausing. The Chrome test
 also checks the day navigation targets, both ends of the chart, actual zero
 versus unavailable time, and recovery when a missing sensor returns.
 The picker test checks the registered suggestion with two handles, renamed

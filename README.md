@@ -252,6 +252,7 @@ Open **Edit dashboard → Add card**.
 | Battery level | During and between sessions | Between sessions |
 | Live pressure indicator | ✓ | — |
 | Last session recap | ✓ | — |
+| [Last session smiley](docs/protocol.md#oral-b-live-card) | ✓ | ✓ |
 | Interactive history (7 or 30 days) | ✓ | — |
 | [Battery and brush head reminders](docs/protocol.md#oral-b-live-card) | ✓ | — |
 

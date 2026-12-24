@@ -231,6 +231,38 @@ test("unknown routine targets and assumed battery runtime do not imply a result"
   assert.doesNotMatch(c._rows([{ key: c._day, sessions: result(20).response.sessions }], c._day), /check-circle/);
 });
 
+test("display codes show the face matched on real handles, or nothing", () => {
+  const face = (display_face, mode = "daily_clean") => card.sessionFace({ display_face, mode });
+  assert.deepEqual(["standard", "special_2", "special_3", "special_4", "special_5", "special_6", "special_10", "special_11"]
+    .map((code) => face(code)), ["sad", "neutral", "neutral", "content", "smile", "stars", "stars", "medal"]);
+  assert.equal(face("special_6", "tongue_clean"), "smile");
+  assert.equal(face("special_9", "tongue_clean"), "stars");
+  assert.equal(face("special_5", "tongue_clean"), "smile");
+  for (const code of ["off", null, undefined, "special_7", "special_8", "special_9", "special_12"]) {
+    assert.equal(face(code), undefined, String(code));
+  }
+  assert.equal(card.sessionFace(undefined), undefined);
+});
+
+test("the smiley belongs to the last session and leaves while brushing or paused", (t) => {
+  const { c, update } = dashboard(t);
+  const last = (display_face) => state(start, { duration_seconds: 120, mode: "daily_clean", display_face });
+  update({ last_session: last("special_5") });
+  const button = c._faceButton(c._session(false));
+  assert.match(button, /mdi:emoticon-outline/);
+  assert.match(button, /data-more-info="last_session"/);
+  assert.match(button, /aria-label="Last session: Smile"/);
+  update({ toothbrush_state: state("running"), brushing_time: state(25) });
+  assert.equal(c._faceButton(c._session(true)), "");
+  update({ toothbrush_state: state("idle") });
+  assert.equal(c._faceButton(c._session(false)), "");
+  update({ last_session: state("2026-12-23T10:05:00Z", { duration_seconds: 25, mode: "daily_clean", display_face: null }) });
+  assert.equal(c._session(false).elapsed, 25);
+  assert.equal(c._faceButton(c._session(false)), "");
+  update({ last_session: last("special_6") });
+  assert.match(c._faceButton(c._session(false)), /Last session: Star eyes/);
+});
+
 test("the header and chart agree when the user chooses a different time zone", async (t) => {
   const { c } = dashboard(t, { show_history: true },
     async () => ({ response: { sessions: [{ started_at: new Date().toISOString(), duration: 60 }] } }));

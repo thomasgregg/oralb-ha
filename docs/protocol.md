@@ -1415,6 +1415,14 @@ Between sessions, **Full** shows two reminders when the readings are available.
   On supported handles, enable **Brush head remaining** on the toothbrush
   device. This sensor is disabled by default.
 
+The smiley comes from `display_face` on **Last session** and stays until the
+next session starts. The card draws only the codes matched with a real
+handle. `special_6` is a smile after Tongue Clean and star eyes after other
+modes, and `special_9` is known only after Tongue Clean. Without a result, or
+with a code nobody has matched yet, there is no smiley. See the
+[display-face validation](smiley-hardware-validation.md). **Compact** hides it
+when the card is too narrow for the toothbrush name.
+
 The history chart reads [stored sessions](#stored-session-history).
 An outlined bar marks a session shorter than its recorded target.
 When the target is unknown, the card shows the duration without rating

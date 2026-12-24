@@ -26,7 +26,7 @@ async function checkLayout() {
   set("routine_length", "120");
   set("battery", "93");
   set("last_session", started, { duration_seconds: 145, target_duration_seconds: 120,
-    mode: "intense", low_pressure_seconds: 0, high_pressure_seconds: 5 });
+    mode: "intense", low_pressure_seconds: 0, high_pressure_seconds: 5, display_face: "special_6" });
   const slot = document.body.appendChild(document.createElement("div"));
   for (const language of ["en", "de", "fr", "it", "es"]) {
     const card = document.createElement("oralb-live-card");
@@ -57,6 +57,9 @@ async function checkLayout() {
         return rect("ha-card").height;
       };
       const full = natural();
+      check(rect(".dial .face").top >= rect(".dial-target").bottom, "smiley touches timer");
+      if (width > 260) check(rect(".dial .face").top >= rect(".dial-note").bottom, "smiley touches date");
+      else check(rect(".dial-note").top >= rect(".dial .face").bottom, "date touches smiley");
       for (const period of [7, 30]) {
         q('[data-period="' + period + '"]').click();
         check(natural() === full, "period change resized the chart");
@@ -91,6 +94,11 @@ async function checkLayout() {
       check(!q(".chart") && recap < full, "history gap");
       card.setConfig({ ...config, layout: "compact" });
       check(natural() <= 56 && !q(".history"), "compact did not shrink");
+      const above = rect(".header .chip").top - rect("ha-card").top;
+      const below = rect("ha-card").bottom - rect(".line span").bottom;
+      check(below >= 7 && Math.abs(above - below) <= 1, "uneven compact padding");
+      check((rect(".header .face").width > 0) === (width > 210), "compact smiley");
+      check(q(".tile-info").clientWidth >= 80, "no room for the name");
       card.setConfig(config);
       await Promise.resolve();
       check(q(".chart") && natural() === full, "full layout did not return");
