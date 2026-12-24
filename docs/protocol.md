@@ -1414,6 +1414,8 @@ Between sessions, **Full** shows two reminders when the readings are available.
 - **Brush head replacement** appears with seven days or less remaining.
   On supported handles, enable **Brush head remaining** on the toothbrush
   device. This sensor is disabled by default.
+  Postponing the reminder on the handle hides it on the card too.
+  Once the days are used up, the card shows the remaining brushing time.
 
 The history chart reads [stored sessions](#stored-session-history).
 An outlined bar marks a session shorter than its recorded target.

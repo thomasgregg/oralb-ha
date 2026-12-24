@@ -77,6 +77,7 @@ const STRINGS = {
     time_left: "{time} left",
     runtime: "Runtime",
     head: "Brush head",
+    head_time: "{time} of brushing",
     setup_title: "Choose a toothbrush",
     setup_text: "Select your Oral-B Live toothbrush in the card settings.",
     missing_title: "Toothbrush not found",
@@ -156,6 +157,7 @@ const STRINGS = {
     time_left: "Noch {time}",
     runtime: "Restlaufzeit",
     head: "Bürstenkopf",
+    head_time: "{time} Putzzeit",
     setup_title: "Zahnbürste auswählen",
     setup_text: "Wähle deine Oral-B Live Zahnbürste in den Karteneinstellungen.",
     missing_title: "Zahnbürste nicht gefunden",
@@ -235,6 +237,7 @@ const STRINGS = {
     time_left: "Ancora {time}",
     runtime: "Autonomia",
     head: "Testina",
+    head_time: "{time} di utilizzo",
     setup_title: "Scegli uno spazzolino",
     setup_text: "Seleziona il tuo spazzolino Oral-B Live nelle impostazioni della card.",
     missing_title: "Spazzolino non trovato",
@@ -314,6 +317,7 @@ const STRINGS = {
     time_left: "Encore {time}",
     runtime: "Autonomie",
     head: "Brossette",
+    head_time: "{time} de brossage",
     setup_title: "Choisissez une brosse à dents",
     setup_text: "Sélectionnez votre brosse Oral-B Live dans les paramètres de la carte.",
     missing_title: "Brosse à dents introuvable",
@@ -393,6 +397,7 @@ const STRINGS = {
     time_left: "Quedan {time}",
     runtime: "Autonomía",
     head: "Cabezal",
+    head_time: "{time} de cepillado",
     setup_title: "Elige un cepillo",
     setup_text: "Selecciona tu cepillo Oral-B Live en los ajustes de la tarjeta.",
     missing_title: "Cepillo no encontrado",
@@ -1243,7 +1248,9 @@ class OralBLiveCard extends HTMLElement {
         left ? this._t("battery_left", { time: left }) : this._t("battery_low_text"), "battery"));
     }
     const head = this._headDays();
-    if (head !== undefined && head <= HEAD_WARNING_DAYS) {
+    // Postponing the reminder on the handle also silences it here
+    const postponed = this._state("refill_days")?.attributes.refill_state === "snooze";
+    if (head !== undefined && head <= HEAD_WARNING_DAYS && !postponed) {
       alerts.push(this._alert("warning", "mdi:toothbrush", this._t(head > 0 ? "head_soon" : "head_now"),
         this._t("time_left", { time: formatUnit(this._hass, Math.max(0, head), "day") }), "refill_days"));
     }
@@ -1265,6 +1272,17 @@ class OralBLiveCard extends HTMLElement {
     return Math.round(seconds / UNIT_SECONDS.d);
   }
 
+  /** Active brushing time left on the brush head, or undefined if there is none. */
+  _headTime() {
+    const seconds = toSeconds(this._state("refill_brushing_time"))
+      ?? this._state("refill_days")?.attributes.brushing_time_remaining_seconds;
+    if (!(seconds > 0)) return undefined;
+    const time = seconds < UNIT_SECONDS.h
+      ? formatUnit(this._hass, Math.max(1, Math.round(seconds / 60)), "minute")
+      : formatUnit(this._hass, Math.round(seconds / UNIT_SECONDS.h), "hour");
+    return this._t("head_time", { time });
+  }
+
   _chips() {
     const chip = (key, name, label, value) =>
       `<button class="chip" data-focus="${key}" data-more-info="${key}">${icon(name)}<span class="label">${esc(label)}</span>${esc(value)}</button>`;
@@ -1272,7 +1290,12 @@ class OralBLiveCard extends HTMLElement {
     const runtime = this._runtime();
     if (runtime) chips.push(chip("battery_time_remaining", "mdi:battery-clock-outline", this._t("runtime"), runtime));
     const head = this._headDays();
-    if (head !== undefined) chips.push(chip("refill_days", "mdi:toothbrush", this._t("head"), formatUnit(this._hass, Math.max(0, head), "day")));
+    if (head !== undefined) {
+      // Once the calendar days are used up, only the brushing time still counts down
+      const time = head > 0 ? undefined : this._headTime();
+      const key = time && this._ids.refill_brushing_time ? "refill_brushing_time" : "refill_days";
+      chips.push(chip(key, "mdi:toothbrush", this._t("head"), time ?? formatUnit(this._hass, Math.max(0, head), "day")));
+    }
     return chips.join("");
   }
 

@@ -72,6 +72,7 @@ def test_card_looks_up_translation_keys_the_sensors_use():
         "toothbrush_state", "brushing_time", "pressure", "mode", "sector", "sector_timer",
         "number_of_sectors", "routine_length", "last_session", "last_session_duration",
         "sessions_today", "session_history", "battery", "battery_time_remaining", "refill_days",
+        "refill_brushing_time",
     }
     assert used <= keys
     assert all(f'"{key}"' in source for key in used)
