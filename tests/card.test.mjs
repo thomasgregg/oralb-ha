@@ -104,6 +104,7 @@ function dashboard(t, config = {}, callWS = async () => ({ response: { sessions:
       toothbrush_state: "idle", brushing_time: 0, last_session: "unknown", session_history: 0,
       pressure: "unknown", last_session_duration: "unknown", sector_timer: "unknown",
       sector: "unknown", routine_length: 120, battery_time_remaining: "unknown", sessions_today: 0,
+      refill_days: "unknown", refill_brushing_time: "unknown",
     })) {
       const entity_id = "sensor." + id + "_" + key;
       hass.entities[entity_id] = { entity_id, device_id: id, platform: "oralb_live", translation_key: key };
@@ -459,4 +460,50 @@ test("a pending request is discarded on detach, even when the revision stays the
   pending[0](result(13));
   await flush();
   assert.equal(c._sessions[0].duration, 62);
+});
+
+const days = (value, refill_state, seconds) => state(value, { unit_of_measurement: "d", refill_state,
+  ...(seconds === undefined ? {} : { brushing_time_remaining_seconds: seconds }) });
+const hours = (value) => state(value, { unit_of_measurement: "h" });
+
+test("a brush-head reminder postponed on the handle is not repeated on the card", (t) => {
+  const { c, update } = dashboard(t);
+  update({ refill_days: days(0, "on") });
+  assert.match(c._alerts(), /Replace the brush head/);
+  update({ refill_days: days(3, "on") });
+  assert.match(c._alerts(), /Replace the brush head soon/);
+  for (const left of [0, 3]) {
+    update({ refill_days: days(left, "snooze") });
+    assert.equal(c._alerts(), "");
+  }
+  // Home Assistant restores the reminder state together with the days
+  update({ refill_days: state(0, { ...days(0, "snooze").attributes, assumed_state: true }) });
+  assert.equal(c._alerts(), "");
+});
+
+test("the brush-head chip counts brushing time once the days are used up", (t) => {
+  const { c, update } = dashboard(t);
+  update({ refill_days: days(30, "on", 18493), refill_brushing_time: hours(5.13694444444444) });
+  assert.match(c._chips(), /30 days/);
+  assert.match(c._chips(), /data-more-info="refill_days"/);
+  update({ refill_days: days(0, "snooze", 18493) });
+  assert.match(c._chips(), /5 hours of brushing/);
+  assert.match(c._chips(), /data-more-info="refill_brushing_time"/);
+  update({ refill_brushing_time: state(45, { unit_of_measurement: "min" }) });
+  assert.match(c._chips(), /45 minutes of brushing/);
+  update({ refill_brushing_time: hours(0), refill_days: days(0, "on", 0) });
+  assert.match(c._chips(), /0 days/);
+  assert.match(c._chips(), /data-more-info="refill_days"/);
+});
+
+test("the brush-head chip reads the days sensor when the brushing time sensor is disabled", (t) => {
+  const { c, update } = dashboard(t);
+  disable(c, "refill_brushing_time");
+  update({ refill_days: days(0, "snooze", 18493) });
+  assert.match(c._chips(), /5 hours of brushing/);
+  assert.match(c._chips(), /data-more-info="refill_days"/);
+  update({ refill_days: days(0, "snooze") });
+  assert.match(c._chips(), /0 days/);
+  update({ refill_days: days(0, "off", 18493) });
+  assert.equal(c._chips(), "");
 });
