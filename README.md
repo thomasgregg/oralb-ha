@@ -230,7 +230,7 @@ of [local history](#session-history-and-actions) without Home Assistant Recorder
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/card/gallery-dark.webp">
-    <img src="docs/images/card/gallery-light.webp" alt="Oral-B Live showing live brushing, a high-pressure warning and the last session with 30-day history, above three Compact views for brushing, idle and charging" width="100%">
+    <img src="docs/images/card/gallery-light.webp" alt="Oral-B Live showing brushing, a pressure warning and a star-eyed smiley in the Full recap with 30-day history. Below, the Compact views show brushing, an idle brush with a smile beside the battery, and charging." width="100%">
   </picture>
 </p>
 
@@ -258,9 +258,12 @@ Open **Edit dashboard → Add card**.
 
 An outlined bar marks a session that ended before its target.
 
-On supported handles, the smiley shows the result your toothbrush reported.
-It disappears when you start brushing again. Tap it to open **Last session**.
+On supported handles, the card shows the same smiley as your toothbrush,
+usually about 20 seconds after brushing ends. It stays visible until you
+start brushing again. Tap it to open **Last session**.
+
 You can turn off **Show last session smiley** in the visual editor.
+Compact automatically hides it on very narrow cards.
 
 The card and its visual editor support English, French, German, Italian and Spanish.
 
@@ -784,6 +787,9 @@ Some handles lack the direct face reading (`FF0A`) or send no result
 while connected. Oral-B Live can still use a face from a broadcast.
 If neither provides one, the result stays `null`. Battery and session
 recovery work independently.
+
+The card only shows recognized results reported by your toothbrush.
+It never calculates a smiley from brushing duration or pressure.
 
 ### Charger reads stall or connections repeatedly drop
 
