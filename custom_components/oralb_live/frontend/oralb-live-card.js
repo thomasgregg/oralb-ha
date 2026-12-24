@@ -14,7 +14,7 @@ const EDITOR_TYPE = "oralb-live-card-editor";
 const DOMAIN = "oralb_live";
 const DOCS_URL = "https://github.com/thomasgregg/oralb-ha#oral-b-live-card";
 
-const DEFAULTS = { layout: "full", color: "primary", period: 7, show_history: true };
+const DEFAULTS = { layout: "full", color: "primary", period: 7, show_history: true, show_smiley: true };
 const PERIODS = [7, 30]; // The integration keeps 30 days
 const LOW_BATTERY = 20;
 const HEAD_WARNING_DAYS = 7;
@@ -49,6 +49,12 @@ const STRINGS = {
     step: "Step {n} of {total}",
     press_gently: "Press more gently",
     last_session: "Last session",
+    face_sad: "Sad face",
+    face_neutral: "Neutral face",
+    face_content: "Slight smile",
+    face_smile: "Smile",
+    face_stars: "Star eyes",
+    face_medal: "Medal",
     time_unavailable: "Time unavailable",
     state_missing_title: "Toothbrush state unavailable",
     state_missing_text: "Check that the Toothbrush state sensor is enabled.",
@@ -92,6 +98,7 @@ const STRINGS = {
     editor_layout_full: "Full",
     editor_layout_compact: "Compact",
     editor_period: "History period",
+    editor_show_smiley: "Show last session smiley",
     editor_show_history: "Show history",
     fixed_height: "This card has a fixed height. Let it grow and shrink with the layout and history.",
     fit_height: "Fit height to content",
@@ -129,6 +136,12 @@ const STRINGS = {
     step: "Intervall {n} von {total}",
     press_gently: "Weniger Druck",
     last_session: "Letzte Sitzung",
+    face_sad: "Trauriges Gesicht",
+    face_neutral: "Neutrales Gesicht",
+    face_content: "Leichtes Lächeln",
+    face_smile: "Lächeln",
+    face_stars: "Sternenaugen",
+    face_medal: "Medaille",
     time_unavailable: "Zeit nicht verfügbar",
     state_missing_title: "Zahnbürstenstatus nicht verfügbar",
     state_missing_text: "Prüfe, ob der Sensor für den Zahnbürstenstatus aktiviert ist.",
@@ -172,6 +185,7 @@ const STRINGS = {
     editor_layout_full: "Vollständig",
     editor_layout_compact: "Kompakt",
     editor_period: "Zeitraum des Verlaufs",
+    editor_show_smiley: "Smiley der letzten Sitzung anzeigen",
     editor_show_history: "Verlauf anzeigen",
     fixed_height: "Die Kartenhöhe ist festgelegt. Sie kann sich automatisch an Layout und Verlauf anpassen.",
     fit_height: "Höhe an Inhalt anpassen",
@@ -209,6 +223,12 @@ const STRINGS = {
     step: "Intervallo {n} di {total}",
     press_gently: "Premi di meno",
     last_session: "Ultima sessione",
+    face_sad: "Faccina triste",
+    face_neutral: "Faccina neutra",
+    face_content: "Sorriso accennato",
+    face_smile: "Sorriso",
+    face_stars: "Occhi a stella",
+    face_medal: "Medaglia",
     time_unavailable: "Tempo non disponibile",
     state_missing_title: "Stato dello spazzolino non disponibile",
     state_missing_text: "Verifica che il sensore di stato dello spazzolino sia attivo.",
@@ -252,6 +272,7 @@ const STRINGS = {
     editor_layout_full: "Completo",
     editor_layout_compact: "Compatto",
     editor_period: "Periodo dello storico",
+    editor_show_smiley: "Mostra la faccina dell’ultima sessione",
     editor_show_history: "Mostra lo storico",
     fixed_height: "Questa scheda ha un’altezza fissa. Puoi adattarla automaticamente al layout e allo storico.",
     fit_height: "Adatta altezza al contenuto",
@@ -289,6 +310,12 @@ const STRINGS = {
     step: "Intervalle {n} sur {total}",
     press_gently: "Appuyez moins fort",
     last_session: "Dernière session",
+    face_sad: "Visage triste",
+    face_neutral: "Visage neutre",
+    face_content: "Léger sourire",
+    face_smile: "Sourire",
+    face_stars: "Yeux étoilés",
+    face_medal: "Médaille",
     time_unavailable: "Durée indisponible",
     state_missing_title: "État de la brosse à dents indisponible",
     state_missing_text: "Vérifiez que le capteur d’état de la brosse à dents est activé.",
@@ -332,6 +359,7 @@ const STRINGS = {
     editor_layout_full: "Complète",
     editor_layout_compact: "Compacte",
     editor_period: "Période de l'historique",
+    editor_show_smiley: "Afficher le smiley de la dernière session",
     editor_show_history: "Afficher l'historique",
     fixed_height: "La hauteur de cette carte est fixe. Elle peut s’adapter à la disposition et à l’historique.",
     fit_height: "Adapter la hauteur au contenu",
@@ -369,6 +397,12 @@ const STRINGS = {
     step: "Intervalo {n} de {total}",
     press_gently: "Presiona menos",
     last_session: "Última sesión",
+    face_sad: "Cara triste",
+    face_neutral: "Cara neutra",
+    face_content: "Sonrisa leve",
+    face_smile: "Sonrisa",
+    face_stars: "Ojos de estrella",
+    face_medal: "Medalla",
     time_unavailable: "Tiempo no disponible",
     state_missing_title: "Estado del cepillo no disponible",
     state_missing_text: "Comprueba que el sensor de estado del cepillo esté habilitado.",
@@ -412,6 +446,7 @@ const STRINGS = {
     editor_layout_full: "Completo",
     editor_layout_compact: "Compacto",
     editor_period: "Periodo del historial",
+    editor_show_smiley: "Mostrar la carita de la última sesión",
     editor_show_history: "Mostrar historial",
     fixed_height: "Esta tarjeta tiene una altura fija. Puedes ajustarla al diseño y al historial automáticamente.",
     fit_height: "Ajustar altura al contenido",
@@ -624,6 +659,39 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ESCAPES
 
 const icon = (name) => `<ha-icon icon="${esc(name)}"></ha-icon>`;
 
+// What the handle showed for each display code, as matched on real handles. See
+// docs/smiley-hardware-validation.md and mtheli/toothbrush-card issues 20 and 29.
+// A code nobody has matched yet shows nothing, because a wrong face is a wrong verdict.
+const FACES = {
+  standard: "sad", special_2: "neutral", special_3: "neutral", special_4: "content",
+  special_5: "smile", special_10: "stars", special_11: "medal",
+};
+// These codes change with the mode, so they show nothing when the mode is unknown.
+const BRUSHING_FACES = { ...FACES, special_6: "stars" };
+const TONGUE_CLEAN_FACES = { ...FACES, special_6: "smile", special_9: "stars" };
+const BRUSHING_MODES = new Set([
+  "daily_clean", "sensitive", "gum_care", "whiten", "intense", "super_sensitive", "smart_adapt", "gentle_white",
+]);
+const FACE_ICONS = {
+  sad: "mdi:emoticon-sad-outline", neutral: "mdi:emoticon-neutral-outline",
+  content: "mdi:emoticon-happy-outline", smile: "mdi:emoticon-outline", medal: "mdi:medal-outline",
+};
+// mdi:emoticon-outline with stars for eyes, which Material Design Icons doesn't have
+const STAR_EYES = "M12,17.5C14.33,17.5 16.3,16.04 17.11,14H6.89C7.69,16.04 9.67,17.5 12,17.5M12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20M12,2C6.47,2 2,6.5 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"
+  + "M8.30,6.40L9.09,8.21L11.06,8.40L9.58,9.72L10.00,11.65L8.30,10.65L6.60,11.65L7.02,9.72L5.54,8.40L7.51,8.21ZM15.70,6.40L16.49,8.21L18.46,8.40L16.98,9.72L17.40,11.65L15.70,10.65L14.00,11.65L14.42,9.72L12.94,8.40L14.91,8.21Z";
+
+/** The result the handle showed after a session, or undefined if it had none. */
+const sessionFace = (attributes) => {
+  const mode = attributes?.mode;
+  const faces = mode === "tongue_clean" ? TONGUE_CLEAN_FACES : BRUSHING_MODES.has(mode) ? BRUSHING_FACES : FACES;
+  const code = attributes?.display_face;
+  return typeof code === "string" && Object.hasOwn(faces, code) ? faces[code] : undefined;
+};
+
+const faceIcon = (face) => FACE_ICONS[face]
+  ? icon(FACE_ICONS[face])
+  : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${STAR_EYES}"/></svg>`;
+
 const prettify = (value) => {
   const text = String(value).replace(/_/g, " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -766,6 +834,16 @@ const STYLES = `
   .hard .dial-note { color: var(--error); font-weight: var(--ha-font-weight-medium, 500); }
   .dial-empty { font-size: var(--ha-font-size-l, 16px); line-height: 24px; }
 
+  /* Smiley of the last session, in the opening of the dial or before the battery */
+  .face { display: flex; align-items: center; justify-content: center; color: var(--accent); --mdc-icon-size: var(--face-size); }
+  .face svg { width: var(--face-size); height: var(--face-size); }
+  .face path { fill: currentColor; stroke: none; }
+  .dial .face { --face-size: 32px; position: absolute; inset-block-end: 0; inset-inline: 0; }
+  .header .face { --face-size: 24px; position: relative; flex: none; width: 32px; height: 32px; border-radius: var(--ha-badge-border-radius, 18px); }
+  .header .face::after { content: ""; position: absolute; inset: -4px; }
+  .header .face:hover { background: color-mix(in srgb, var(--neutral) 20%, transparent); }
+  .header .face:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+
   /* Metrics of the last session, and live pressure in the same place */
   .metrics { display: flex; gap: var(--ha-space-2, 8px); }
   .metric { position: relative; flex: 1 1 0; min-width: 0; min-height: 52px; box-sizing: border-box; padding: 8px 12px; border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; justify-content: center; }
@@ -838,9 +916,12 @@ const STYLES = `
   .line span::before { content: ""; position: absolute; inset: 0; background: var(--neutral); opacity: 0.3; }
   .line i { position: absolute; inset-block: 0; inset-inline-start: 0; border-radius: inherit; background: var(--dial-color); transition: width 1s linear; }
 
-  /* Fit the compact tile, including the pacer, in one Sections row. */
-  .compact .header { min-height: 46px; }
-  .compact .line { padding-bottom: 4px; }
+  /* Fit the compact tile, including the pacer, in one Sections row: 7 + 32 + 4 + 4 + 7. */
+  .compact .header { min-height: 0; height: 32px; margin-top: 7px; }
+  .compact .tile-icon { width: 32px; height: 32px; --mdc-icon-size: 20px; }
+  .compact .primary { line-height: 18px; }
+  .compact .secondary { line-height: 14px; }
+  .compact .line { padding-top: 4px; padding-bottom: 7px; }
   .compact .line span { height: 4px; }
 
   @container (max-width: 300px) {
@@ -858,6 +939,7 @@ const STYLES = `
     .dial [data-part="dial"], .dial-center { grid-area: 2 / 1; align-self: center; }
     .dial-label, .dial-empty { grid-area: 1 / 1; margin-bottom: var(--ha-space-1, 4px); }
     .dial-note { grid-area: 3 / 1; margin-top: var(--ha-space-1, 4px); }
+    .dial .face { --face-size: min(32px, 13cqi); position: static; grid-area: 2 / 1; align-self: end; }
     .dial-value { font-size: min(var(--ha-font-size-5xl, 40px), 15cqi); }
     .dial-target { font-size: min(var(--ha-font-size-m, 14px), 8cqi); }
     .card:not(.compact) .header { padding-block: var(--ha-space-2, 8px); }
@@ -873,6 +955,10 @@ const STYLES = `
     .row ha-icon { display: none; }
     .row .primary { white-space: normal; }
     .chips .chip { flex-wrap: wrap; justify-content: center; padding-block: var(--ha-space-1, 4px); }
+  }
+  @container (max-width: 210px) {
+    /* Leave the room to the name of the toothbrush */
+    .header .face { display: none; }
   }
   @container (max-width: 409px) {
     .metrics { flex-wrap: wrap; }
@@ -986,6 +1072,7 @@ class OralBLiveCard extends HTMLElement {
       if (device?.id !== this._device?.id) {
         clearTimeout(this._holdTimer);
         this._running = this._held = this._day = undefined;
+        this._previousRecap = undefined;
         this._sessions = this._historyRequest = this._chartCache = undefined;
         this._historyError = false;
       }
@@ -1018,7 +1105,16 @@ class OralBLiveCard extends HTMLElement {
   _trackSession() {
     const summary = this._state("last_session");
     const last = hasValue(summary) ? summary.state : undefined;
+    const start = Date.parse(last);
+    const current = summary?.attributes.display_face_current;
     clearTimeout(this._holdTimer);
+    // The timer and recap sensors can arrive separately. Suppress the old
+    // result immediately, even if its cached current flag is still true.
+    if (this._live && !this._running && isNumber(start)) {
+      this._previousRecap = { start, retired: false };
+    }
+    const previous = this._previousRecap;
+    if (previous && start === previous.start && current === false) previous.retired = true;
     if (this._live) {
       this._held = undefined;
       this._running = {
@@ -1031,6 +1127,11 @@ class OralBLiveCard extends HTMLElement {
       this._held = this._running.elapsed === undefined
         ? undefined : { ...this._running, until: Date.now() + HOLD_MS };
       this._running = undefined;
+    }
+    // A resumed session can finish with the very same start and face.
+    // The transition from retired to current confirms the new result.
+    if (previous?.retired && start === previous.start && current === true) {
+      this._previousRecap = this._held = undefined;
     }
     if (!this._held) return;
     // A stop and the completed result can arrive in the same HA update.
@@ -1164,7 +1265,7 @@ class OralBLiveCard extends HTMLElement {
       ? session.elapsed === undefined
         ? `<span class="header-value" aria-label="${esc(this._t("time_unavailable"))}">—</span>`
         : `<span class="header-value">${clock(session.elapsed)}</span>`
-      : this._batteryChip()));
+      : (compact ? this._faceButton(session) : "") + this._batteryChip()));
     if (compact) {
       this._renderLine(session);
       return;
@@ -1233,6 +1334,13 @@ class OralBLiveCard extends HTMLElement {
     return `<button class="chip" style="${color}" data-focus="battery" data-more-info="battery" aria-label="${esc(`${this._t("battery")}: ${value}`)}">${icon(batteryIcon(level, charging))}${esc(value)}</button>`;
   }
 
+  /** Compact has no recap, so the smiley says which session it belongs to. */
+  _faceButton({ face }) {
+    if (!face) return "";
+    const label = esc(`${this._t("last_session")}: ${this._t(`face_${face}`)}`);
+    return `<button class="face" data-focus="face" data-more-info="last_session" title="${label}" aria-label="${label}">${faceIcon(face)}</button>`;
+  }
+
   _alert(type, name, title, text, moreInfo) {
     const tag = moreInfo ? "button" : "div";
     const action = moreInfo ? ` data-focus="alert-${moreInfo}" data-more-info="${moreInfo}"` : "";
@@ -1293,7 +1401,7 @@ class OralBLiveCard extends HTMLElement {
     if (head !== undefined) {
       // Once the calendar days are used up, only the brushing time still counts down
       const time = head > 0 ? undefined : this._headTime();
-      const key = time && this._ids.refill_brushing_time ? "refill_brushing_time" : "refill_days";
+      const key = time && hasValue(this._state("refill_brushing_time")) ? "refill_brushing_time" : "refill_days";
       chips.push(chip(key, "mdi:toothbrush", this._t("head"), time ?? formatUnit(this._hass, Math.max(0, head), "day")));
     }
     return chips.join("");
@@ -1324,6 +1432,8 @@ class OralBLiveCard extends HTMLElement {
     }
     // The session keeps its own target. The current schedule may belong to another mode.
     const own = last.attributes.target_duration_seconds ?? undefined;
+    const current = last.attributes.display_face_current !== false &&
+      (!this._previousRecap || start.getTime() > this._previousRecap.start);
     const total = schedule.reduce((sum, time) => sum + time, 0);
     const times = !own || own === total ? schedule : [own];
     return {
@@ -1333,11 +1443,12 @@ class OralBLiveCard extends HTMLElement {
       fills: own ? pacerFills(times, elapsed) : times.map(() => 0),
       start,
       attributes: last.attributes,
+      face: this._config.show_smiley && current ? sessionFace(last.attributes) : undefined,
     };
   }
 
   _renderDial(session, hard) {
-    const { elapsed, target, times, fills, step, live, start } = session;
+    const { elapsed, target, times, fills, step, live, start, face } = session;
     this._patch("dial", dialMarkup(times));
     this.shadowRoot.querySelectorAll(".dial .fill").forEach((path, index) => {
       path.style.strokeDasharray = `${(fills[index] * 100).toFixed(2)} 200`;
@@ -1363,8 +1474,11 @@ class OralBLiveCard extends HTMLElement {
       return;
     }
     const day = formatDayName(this._hass, dayKey(this._hass, start), dayKey(this._hass, new Date()));
+    const smiley = face
+      ? `<span class="face" role="img" aria-label="${esc(this._t(`face_${face}`))}">${faceIcon(face)}</span>`
+      : "";
     this._patch("dial-text",
-      line("dial-label", this._t("last_session")) + center + line("dial-note", `${day}, ${formatTime(this._hass, start)}`));
+      line("dial-label", this._t("last_session")) + center + line("dial-note", `${day}, ${formatTime(this._hass, start)}`) + smiley);
   }
 
   /** The dial as a line. It stays between sessions, so the card keeps its height. */
@@ -1577,6 +1691,7 @@ class OralBLiveCardEditor extends HTMLElement {
       ] },
       { name: "color", selector: { ui_color: {} } },
       { name: "layout", selector: { select: { mode: "dropdown", options: ["full", "compact"].map((value) => ({ value, label: translate(hass, `editor_layout_${value}`) })) } } },
+      { name: "show_smiley", selector: { boolean: {} } },
       ...(compact ? [] : [{ name: "show_history", selector: { boolean: {} } }]),
       ...(compact || this._config.show_history === false ? [] : [
         { name: "period", selector: { select: { mode: "dropdown", options: PERIODS.map((days) => ({ value: String(days), label: formatUnit(hass, days, "day") })) } } },
@@ -1683,5 +1798,5 @@ if (typeof window !== "undefined") register();
 // For tests/card.test.mjs
 export {
   STRINGS, OralBLiveCard, clock, dayKey, esc, groupByDay, pacerFills, pacerSchedule, resolveDevice,
-  resolveEntities, toSeconds, translate, translateCount,
+  resolveEntities, sessionFace, toSeconds, translate, translateCount,
 };

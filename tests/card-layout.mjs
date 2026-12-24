@@ -26,7 +26,7 @@ async function checkLayout() {
   set("routine_length", "120");
   set("battery", "93");
   set("last_session", started, { duration_seconds: 145, target_duration_seconds: 120,
-    mode: "intense", low_pressure_seconds: 0, high_pressure_seconds: 5 });
+    mode: "intense", low_pressure_seconds: 0, high_pressure_seconds: 5, display_face: "special_6" });
   const slot = document.body.appendChild(document.createElement("div"));
   for (const language of ["en", "de", "fr", "it", "es"]) {
     const card = document.createElement("oralb-live-card");
@@ -42,7 +42,7 @@ async function checkLayout() {
     };
     const q = (selector) => card.shadowRoot.querySelector(selector);
     const rect = (selector) => q(selector).getBoundingClientRect();
-    for (const width of [150, 174, 240, 280, 360, 540]) {
+    for (const width of [150, 174, 210, 211, 240, 260, 261, 280, 300, 301, 360, 540]) {
       slot.style.width = width + "px";
       const check = (condition, message) => {
         if (!condition) throw Error(language + " " + width + "px: " + message);
@@ -57,6 +57,15 @@ async function checkLayout() {
         return rect("ha-card").height;
       };
       const full = natural();
+      check(rect(".dial .face").top >= rect(".dial-target").bottom, "smiley touches timer");
+      if (width > 260) check(rect(".dial .face").top >= rect(".dial-note").bottom, "smiley touches date");
+      else check(rect(".dial-note").top >= rect(".dial .face").bottom, "date touches smiley");
+      check(q(".dial .face path").getTotalLength() > 0, "missing star eyes");
+      const time = rect(".dial-center").top;
+      card.setConfig({ ...config, show_smiley: false });
+      check(!q(".face") && natural() === full && rect(".dial-center").top === time, "full smiley toggle");
+      card.setConfig(config);
+      check(q(".dial .face") && natural() === full, "missing full smiley");
       for (const period of [7, 30]) {
         q('[data-period="' + period + '"]').click();
         check(natural() === full, "period change resized the chart");
@@ -91,6 +100,24 @@ async function checkLayout() {
       check(!q(".chart") && recap < full, "history gap");
       card.setConfig({ ...config, layout: "compact" });
       check(natural() <= 56 && !q(".history"), "compact did not shrink");
+      const above = rect(".header .chip").top - rect("ha-card").top;
+      const below = rect("ha-card").bottom - rect(".line span").bottom;
+      check(below >= 7 && Math.abs(above - below) <= 1, "uneven compact padding");
+      check((rect(".header .face").width > 0) === (width > 210), "compact smiley");
+      check(q(".tile-info").clientWidth >= 80, "no room for the name");
+      if (width > 210) {
+        const button = q(".header .face");
+        check(button.title && button.title === button.getAttribute("aria-label"), "missing face label");
+        check(rect(".tile").right <= rect(".face").left && rect(".face").right <= rect(".chip").left, "overlap");
+        let target;
+        card.addEventListener("hass-more-info", (e) => { target = e.detail.entityId; }, { once: true });
+        button.querySelector("path").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        check(target === "sensor.last_session", "smiley opens the wrong entity");
+      }
+      const height = natural();
+      card.setConfig({ ...config, layout: "compact", show_smiley: false, icon: "mdi:tooth" });
+      check(!q(".face") && natural() === height && q(".chip"), "compact smiley toggle");
+      check(q(".tile-icon ha-icon").getAttribute("icon") === "mdi:tooth", "custom icon replaced");
       card.setConfig(config);
       await Promise.resolve();
       check(q(".chart") && natural() === full, "full layout did not return");
@@ -103,6 +130,16 @@ async function checkLayout() {
       check(natural() === full, "fixed height persisted");
     }
     slot.style.width = "174px";
+    const stored = data.states["sensor.last_session"];
+    update("last_session", stored.state, { ...stored.attributes, display_face_current: false });
+    if (q(".face") || !q(".dial-value")) throw Error("stale face or missing recap");
+    update("last_session", stored.state, { ...stored.attributes, display_face: "special_5", display_face_current: true });
+    if (!q(".face ha-icon")) throw Error("late smile");
+    card.setConfig({ ...config, layout: "compact" });
+    update("battery", "unavailable");
+    if (!q(".face") || q(".chip")) throw Error("smiley depends on battery");
+    card.setConfig(config);
+    update("last_session", stored.state, stored.attributes);
     update("toothbrush_state", "unavailable");
     update("battery", "unavailable");
     const last = data.states["sensor.last_session"];
@@ -125,7 +162,7 @@ async function checkLayout() {
     set("last_session", last.state, last.attributes);
     card.hass = { ...card.hass, states: { ...data.states }, entities: { ...data.entities } };
     update("toothbrush_state", "selection_menu", { brushing_active: true });
-    if (!q(".pressure") || q("ha-card").scrollWidth > q("ha-card").clientWidth) throw Error("live pressure");
+    if (q(".face") || !q(".pressure") || q("ha-card").scrollWidth > q("ha-card").clientWidth) throw Error("live pressure");
     if (!q(".card.hard") || !q(".level.high.on")) throw Error("fresh high pressure");
     update("pressure", "high", { assumed_state: true });
     if (q(".card.hard") || q(".level.on")) throw Error("retained pressure");
@@ -161,11 +198,21 @@ async function checkLayout() {
     });
     const change = (value) => editor.querySelector("ha-form").dispatchEvent(
       new CustomEvent("value-changed", { detail: { value } }));
+    const form = editor.querySelector("ha-form");
+    const toggle = () => form.schema.find((field) => field.name === "show_smiley");
+    if (!toggle()?.selector.boolean || !form.data.show_smiley || form.computeLabel(toggle()) === "show_smiley") {
+      throw Error("missing default smiley control");
+    }
+    change({ show_smiley: false });
     change({ show_history: false });
     change({ layout: "compact" });
+    if (!toggle() || form.data.show_smiley !== false) throw Error("lost compact smiley control");
     change({ name: "My toothbrush", color: "red" });
     change({ layout: "full" });
     if (draft.show_history !== false || draft.period !== 30 || draft.grid_options !== saved) throw Error("lost preferences");
+    if (draft.show_smiley !== false) throw Error("lost smiley preference");
+    change({ show_smiley: true });
+    if ("show_smiley" in draft || !form.data.show_smiley) throw Error("smiley default in YAML");
     change({ show_history: true });
     if (editor.querySelector("ha-form").data.period !== "30") throw Error("period reset");
     editor.querySelector("ha-button").click();

@@ -26,6 +26,19 @@ The tests use simulated Bluetooth devices and proxy slots. Missing Home
 Assistant dependencies fail test collection so coordinator and session
 tests cannot silently disappear from the results.
 
+## Oral-B Live card
+
+```bash
+.venv-test/bin/python -m pytest tests/test_card.py -q
+CHROME_BIN=google-chrome node --test tests/card.test.mjs
+```
+
+The Python tests simulate direct and iO Sense sessions, including a restart
+during a pause and a late face notification. The JavaScript tests cover
+session transitions and missing readings. The browser test renders both
+layouts in five languages at 12 widths from 150 to 540 px and exercises
+the editor and tap targets. Outside CI, omitting `CHROME_BIN` skips that test.
+
 ## Issue 63: sensor restoration
 
 ```bash
@@ -367,7 +380,8 @@ clocks and service responses to exercise multi-brush switching, stale replies,
 retries, delayed summaries, dashboard navigation and history updates.
 Regression cases cover reconnects on the same connection, interrupted
 requests, reattaching a card 50 times, disabled summary sensors, missing
-timers, assumed pressure and the German pressure labels. The Chrome test
+timers, assumed pressure and the German pressure labels. Smiley tests cover
+every display code, Tongue Clean and brushing or pausing. The Chrome test
 also checks the day navigation targets, both ends of the chart, actual zero
 versus unavailable time, and recovery when a missing sensor returns.
 The picker test checks the registered suggestion with two handles, renamed

@@ -1296,6 +1296,7 @@ For a list of sessions, use [Get sessions](../README.md#get-completed-sessions).
 | `duration_seconds`, `target_duration_seconds` | Actual brushing time and configured routine length in seconds. The target can be unknown even when the duration is known. |
 | `mode` | Brushing mode for this session. |
 | `display_face`, `display_face_source` | Result face and the source that supplied it. Both can be unknown if the result was missed. |
+| `display_face_current` | True when a face was captured and no new brushing has started. Starting or resuming brushing sets it to false without clearing the saved result. |
 | `quadrants_covered` | Number of distinct timed sectors observed. A handle record can supply the configured count when observations are missing. This does not measure mouth coverage. |
 | `high_pressure_events`, `low_pressure_events` | Count of times pressure became high or low, or the counts reported by the handle. |
 | `high_pressure_seconds`, `low_pressure_seconds` | Time spent brushing too hard and too lightly, respectively, in seconds to one decimal place. Without samples or a handle record both are unknown. Passive advertisements cannot distinguish low from normal pressure. |
@@ -1416,6 +1417,19 @@ Between sessions, **Full** shows two reminders when the readings are available.
   device. This sensor is disabled by default.
   Postponing the reminder on the handle hides it on the card too.
   Once the days are used up, the card shows the remaining brushing time.
+
+The smiley comes from `display_face` on **Last session** and stays until the
+next session starts. The card draws only the codes matched with a real
+handle. `special_6` is a smile after Tongue Clean and star eyes after other
+modes, so it needs a known mode. `special_9` is known only after Tongue Clean.
+Without a result, or with a code nobody has matched yet, there is no smiley. See the
+[display-face validation](smiley-hardware-validation.md).
+
+**Full** places the face between the ends of the pacer ring. **Compact**
+places it beside the battery and hides it at widths of 210 px or less.
+Both layouts respect `display_face_current` across pauses and restarts.
+A late face can still appear after the session is saved. Turning off
+**Show last session smiley** affects only that card.
 
 The history chart reads [stored sessions](#stored-session-history).
 An outlined bar marks a session shorter than its recorded target.
