@@ -11,7 +11,7 @@ also see the remaining battery runtime, brush-head life and iO Sense
 charger status. No Oral-B account or cloud connection is required.
 
 <p align="center">
-  <img src="docs/images/hero.webp" alt="Home Assistant device pages for the iO Sense charger and toothbrush beside the Oral-B Live card showing the brushing timer, pressure and seven days of sessions" width="100%">
+  <img src="docs/images/hero.webp" alt="Home Assistant device pages for the iO Sense charger and toothbrush beside the Oral-B Live card showing a star-eyed smiley, a 2:08 session recap and 30 days of history" width="100%">
 </p>
 
 ## Contents
