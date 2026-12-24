@@ -294,6 +294,35 @@ test("no old face after a missing timer, pause, timeout or stale replay", (t) =>
   assert.equal(current(), "stars");
 });
 
+test("a resumed result releases the timer immediately even with the same timestamp and face", (t) => {
+  const { c, update } = dashboard(t);
+  const original = recap(start, "special_5", { display_face_current: true });
+  update({ last_session: original });
+  update({ toothbrush_state: state("running"), brushing_time: state(125) });
+  update({ last_session: recap(start, "special_5", { display_face_current: false }) });
+  update({ toothbrush_state: state("idle") });
+  assert.equal(c._session(false).face, undefined);
+  t.mock.timers.tick(1000);
+  update({ last_session: recap(start, "special_5", { duration_seconds: 130, display_face_current: true }) });
+  assert.equal(c._session(false).face, "smile");
+  assert.equal(c._session(false).elapsed, 130);
+  t.mock.timers.tick(45000);
+  assert.equal(c._session(false).face, "smile");
+});
+
+test("a cached current flag cannot bring the previous smiley back before the summary updates", (t) => {
+  const { c, update } = dashboard(t);
+  const cached = recap(start, "special_5", { display_face_current: true });
+  update({ last_session: cached });
+  update({ toothbrush_state: state("running"), brushing_time: state("unknown") });
+  update({ toothbrush_state: state("idle"), last_session: { ...cached } });
+  assert.equal(c._session(false).face, undefined);
+  update({ last_session: recap(start, "special_5", { display_face_current: false }) });
+  assert.equal(c._session(false).face, undefined);
+  update({ last_session: recap("2026-12-23T11:00:00Z", "special_6", { display_face_current: true }) });
+  assert.equal(c._session(false).face, "stars");
+});
+
 test("a reopened dashboard respects the handle’s result even when a session resumes with the same start", (t) => {
   const { c, update, select } = dashboard(t);
   const current = () => c._session(c._live).face;

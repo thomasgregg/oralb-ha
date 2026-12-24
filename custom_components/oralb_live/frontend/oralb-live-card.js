@@ -1072,7 +1072,7 @@ class OralBLiveCard extends HTMLElement {
       if (device?.id !== this._device?.id) {
         clearTimeout(this._holdTimer);
         this._running = this._held = this._day = undefined;
-        this._previousStart = undefined;
+        this._previousRecap = undefined;
         this._sessions = this._historyRequest = this._chartCache = undefined;
         this._historyError = false;
       }
@@ -1105,11 +1105,17 @@ class OralBLiveCard extends HTMLElement {
   _trackSession() {
     const summary = this._state("last_session");
     const last = hasValue(summary) ? summary.state : undefined;
+    const start = Date.parse(last);
+    const current = summary?.attributes.display_face_current;
     clearTimeout(this._holdTimer);
+    // The timer and recap sensors can arrive separately. Suppress the old
+    // result immediately, even if its cached current flag is still true.
+    if (this._live && !this._running && isNumber(start)) {
+      this._previousRecap = { start, retired: false };
+    }
+    const previous = this._previousRecap;
+    if (previous && start === previous.start && current === false) previous.retired = true;
     if (this._live) {
-      // Remember the previous recap independently of the short timer hold.
-      // Older snapshots can lack display_face_current during a reconnect.
-      if (!this._running && last) this._previousStart = Date.parse(last);
       this._held = undefined;
       this._running = {
         elapsed: toSeconds(fresh(this._state("brushing_time"))),
@@ -1121,6 +1127,11 @@ class OralBLiveCard extends HTMLElement {
       this._held = this._running.elapsed === undefined
         ? undefined : { ...this._running, until: Date.now() + HOLD_MS };
       this._running = undefined;
+    }
+    // A resumed session can finish with the very same start and face.
+    // The transition from retired to current confirms the new result.
+    if (previous?.retired && start === previous.start && current === true) {
+      this._previousRecap = this._held = undefined;
     }
     if (!this._held) return;
     // A stop and the completed result can arrive in the same HA update.
@@ -1421,8 +1432,8 @@ class OralBLiveCard extends HTMLElement {
     }
     // The session keeps its own target. The current schedule may belong to another mode.
     const own = last.attributes.target_duration_seconds ?? undefined;
-    const current = last.attributes.display_face_current ??
-      (!isNumber(this._previousStart) || start.getTime() > this._previousStart);
+    const current = last.attributes.display_face_current !== false &&
+      (!this._previousRecap || start.getTime() > this._previousRecap.start);
     const total = schedule.reduce((sum, time) => sum + time, 0);
     const times = !own || own === total ? schedule : [own];
     return {
