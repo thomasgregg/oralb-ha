@@ -11,6 +11,7 @@ from .card import async_register_card
 from .const import CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE, DOMAIN
 from .coordinator import OralBLiveCoordinator, session_store
 from .services import async_register_services
+from .shared_handle import CONF_SHARED_CAPTURE, SharedHandleCapture
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
@@ -27,6 +28,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     address: str = entry.data[CONF_ADDRESS]
     mode: str = entry.options.get(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE)
     coordinator = OralBLiveCoordinator(hass, address, entry.title, mode)
+    if entry.options.get(CONF_SHARED_CAPTURE) is True:
+        coordinator.shared_capture = SharedHandleCapture()
     await coordinator.async_load_session_records()
     coordinator.async_start()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
