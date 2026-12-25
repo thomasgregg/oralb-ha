@@ -811,6 +811,11 @@ on supported protocols, the brush's saved record can refine that summary
 later. Recovery may wait for a usable brush clock. Fresh battery readings
 can still update while recovery is pending.
 
+For model 50 with protocol 6 and firmware 107, this beta includes an
+[optional session selection test](docs/protocol-6-test.md). An administrator
+can explicitly send a record selection command to the handle and compare the
+result with the default read. Normal sync stays unchanged.
+
 For a protocol-6 report, collect an `FF29`/`FF22` baseline before
 brushing and another pair after one known session. Use a quiet connection window
 such as charging. The [protocol-6 capture guide](docs/protocol.md#protocol-6-captures)
