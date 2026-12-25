@@ -2364,6 +2364,21 @@ class OralBLiveCoordinator:
             stored.get("session_history"), dt_util.utcnow(), stored.get("history_updated_at")
         )
         self._session_records_loaded = True
+        if self.history.rows and stored.get("session_history") != self.history.dump():
+            # Persist generated IDs for pre-existing history as well.
+            self._schedule_history_save()
+
+    def assign_session(self, uid: str, person_ref: str | None) -> None:
+        """Update a completed session without waking the handle."""
+        if self._stopping or not self._session_records_loaded:
+            raise LookupError("Brush unavailable")
+        if self.history.assign(dt_util.utcnow(), uid, person_ref):
+            self._schedule_history_save()
+
+    def people_changed(self, changed: str | None, removed: set[str]) -> None:
+        """Refresh cached history after a person is renamed, disabled or deleted."""
+        if not self._stopping and self.history.people_changed(dt_util.utcnow(), changed, removed):
+            self._schedule_history_save()
 
     async def _async_save_session_records(self) -> None:
         """Persist record identities alongside the backwards-compatible marker."""

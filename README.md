@@ -615,6 +615,8 @@ target. If nothing matches, `sessions` is an empty list.
   "status": "ok",
   "sessions": [
     {
+      "session_uid": "c15ca7b4316f493fb28beb0a33920273",
+      "person": "person.alex",
       "started_at": "2026-12-20T06:12:00+00:00",
       "duration": 128,
       "routine_length": 120,
@@ -629,11 +631,46 @@ as `pressure_seconds`. This matches `high_pressure_seconds` on **Last session**
 for the same session. A value of `null` means unknown. A measured zero stays zero.
 
 For automatic refresh, watch both the **Session history** sensor's count
-and its `updated_at` attribute. A corrected duration changes the timestamp
+and its `updated_at` attribute. A correction or assignment changes the timestamp
 even when the count stays the same. Removing the brush integration entry
 deletes its local history. Recorder has separate retention settings.
 
 </details>
+
+### Assign a session to a person
+
+If you share a brush, you can record who brushed or correct a single session.
+Run **Get sessions** and copy the `session_uid` from the row you want. It
+stays the same if the brush later corrects the start time.
+
+In **Developer tools → Actions → Oral-B Live: Assign session**, select a
+sensor on the same brush, paste the ID and choose a Home Assistant person.
+Leave **Person** empty to clear the assignment.
+
+<details>
+<summary>Show YAML</summary>
+
+Replace the example IDs with yours. To clear the assignment, omit the
+`person` line.
+
+```yaml
+action: oralb_live.assign_session
+data:
+  entity_id: sensor.oral_b_io_brushing_time
+  session_uid: "c15ca7b4316f493fb28beb0a33920273"
+  person: person.alex
+```
+
+</details>
+
+**Get sessions** returns the current `person` entity ID when you can read
+that person. Renaming a person keeps the assignment. Deleting the person
+leaves the session unassigned. Assignments stay in local history for the
+life of the session and never change anything on the handle.
+
+You need permission to control the brush and read the selected person.
+For privacy, automations can read the assignment through **Get sessions**.
+The shared **Last session** sensor has no person attribute.
 
 ## Comparison with Home Assistant's built-in Oral-B integration
 

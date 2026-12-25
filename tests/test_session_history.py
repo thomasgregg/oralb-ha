@@ -52,6 +52,7 @@ def test_recover_after_reload_corrects_only_matching_older_observation():
         async with _brush() as h:
             await h.c.async_load_session_records()
             first, second = await _two_sessions(h)
+            first_uid, second_uid = (row.uid for row in h.c.history.rows)
             assert len(h.c.history.rows) == 2
             assert h.c.history.rows[0].pressure_seconds == 0
             await _reload(h)
@@ -70,9 +71,9 @@ def test_recover_after_reload_corrects_only_matching_older_observation():
             assert marks[0] < marks[1] < marks[2]
             rows = h.c.history.sessions(h.clock.utcnow(), None, None)
             assert rows == [
-                dict(started_at=corrected.isoformat(), duration=146,
+                dict(session_uid=first_uid, started_at=corrected.isoformat(), duration=146,
                      routine_length=120, pressure_seconds=10.0),
-                dict(started_at=second.isoformat(), duration=139,
+                dict(session_uid=second_uid, started_at=second.isoformat(), duration=139,
                      routine_length=None, pressure_seconds=0),
             ]
             assert h.c.data["last_session_start"] == second
@@ -191,6 +192,7 @@ def test_actual_store_and_home_assistant_action(tmp_path):
         brush.history.put(now, start, 29, 30, None)
         brush.history.put(now, start + timedelta(hours=1), 30, 30, 0, key=(100, 1, 0))
         other.history.put(now, start, 99, 120, 0)
+        first_uid, second_uid = (row.uid for row in brush.history.rows)
         brush._schedule_history_save()
         await brush.async_stop()
         replacement = handle(hass)
@@ -201,11 +203,11 @@ def test_actual_store_and_home_assistant_action(tmp_path):
         assert len((await call())["sessions"]) == 2
         offset = start + timedelta(hours=1)
         assert await call(start=start.isoformat().replace("+00:00", "Z"), end=offset.isoformat()) == {
-            "status": "ok", "sessions": [dict(started_at=start.isoformat(), duration=29,
+            "status": "ok", "sessions": [dict(session_uid=first_uid, started_at=start.isoformat(), duration=29,
                                               routine_length=30, pressure_seconds=None)],
         }
         assert (await call(start=offset.isoformat()))["sessions"] == [
-            dict(started_at=offset.isoformat(), duration=30, routine_length=30, pressure_seconds=0)
+            dict(session_uid=second_uid, started_at=offset.isoformat(), duration=30, routine_length=30, pressure_seconds=0)
         ]
         replacement.history.put(now, offset, 30, 30, 12.5, key=(100, 1, 0))
         assert [row["pressure_seconds"] for row in (await call(history_sensor))["sessions"]] == [
