@@ -20,7 +20,13 @@
     "step": {
       "init": {
         "description": "Choose whether Home Assistant should cooperate with the charger/app or own the brush connection directly. A paired iO Sense is discovered and matched automatically.",
-        "data": { "connection_mode": "Connection mode" }
+        "data": {
+          "connection_mode": "Connection mode",
+          "shared_handle_diagnostics": "Collect shared handle diagnostics"
+        },
+        "data_description": {
+          "shared_handle_diagnostics": "For testers using Charger/app compatible without a paired iO Sense. Keep up to 12 session samples in memory, including brushing times and raw session data. The account value stays private. Reloading clears the samples."
+        }
       }
     }
   },

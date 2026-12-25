@@ -138,6 +138,7 @@ from .protocol import (
     parse_refill_remainder,
     parse_ring_color,
 )
+from .shared_handle import SharedHandleCapture
 from .validation import SectorValidator, TimerValidator
 
 _LOGGER = logging.getLogger(__name__)
@@ -216,6 +217,7 @@ class OralBLiveCoordinator:
         self.address = address
         self.name = name
         self.mode = mode
+        self.shared_capture: SharedHandleCapture | None = None
         self.data: dict[str, Any] = {
             "state": None,
             "state_raw": None,
@@ -2048,6 +2050,8 @@ class OralBLiveCoordinator:
         record = rtc = status = refill = None
         model_info = pacer = available_modes = ring_color = None
         record_sampled_at = rtc_sampled_at = None
+        capture = self.shared_capture
+        account = account_at = None
         battery_refreshed = False
         face_read = False
         target_generation = self._session_generation
@@ -2142,6 +2146,18 @@ class OralBLiveCoordinator:
                         ring_color = await self._async_quiet_read(
                             client, CHAR_RING_COLOR, "SmartRing color"
                         )
+                        # Last priority, inside the existing connection deadline.
+                        if (
+                            capture is not None
+                            and self._owns_brief_sync(association)
+                            and self._session_generation == target_generation
+                            and not self._session_active
+                            and self._pending_session is None
+                            and self._fresh_sync_window()
+                        ):
+                            stage = "shared handle diagnostics"
+                            account = await capture.read_account(client)
+                            account_at = dt_util.utcnow()
             except (BleakError, TimeoutError) as err:
                 _LOGGER.debug("%s: brief sync failed during %s: %r", self.name, stage, err)
             finally:
@@ -2154,6 +2170,17 @@ class OralBLiveCoordinator:
         self._apply_pacer(pacer)
         self._apply_available_modes(available_modes)
         self._apply_ring_color(ring_color)
+        if (
+            capture is not None and account is not None and account_at is not None
+            and self._session_generation == target_generation
+            and not self._session_active and self._pending_session is None
+            and time.monotonic() >= self._session_record_not_before
+        ):
+            capture.append(
+                account=account, record=record, rtc=rtc, battery=status,
+                record_at=record_sampled_at, rtc_at=rtc_sampled_at, account_at=account_at,
+                generation=target_generation, data=self.data,
+            )
         # Maintenance does not replace the fresh passive state or create edges.
         if record is not None:
             if (

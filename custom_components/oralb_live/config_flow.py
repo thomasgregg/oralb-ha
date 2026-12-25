@@ -34,6 +34,7 @@ from .const import (
     ORALB_MANUFACTURER_ID,
     brush_device_name,
 )
+from .shared_handle import CONF_SHARED_CAPTURE
 
 
 def _is_toothbrush(service_info: BluetoothServiceInfoBleak) -> bool:
@@ -165,7 +166,11 @@ class OralBLiveOptionsFlow(OptionsFlow):
                             translation_key="connection_mode",
                             mode=SelectSelectorMode.LIST,
                         )
-                    )
+                    ),
+                    vol.Optional(
+                        CONF_SHARED_CAPTURE,
+                        default=self.config_entry.options.get(CONF_SHARED_CAPTURE, False),
+                    ): bool,
                 }
             ),
         )
