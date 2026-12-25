@@ -86,6 +86,7 @@ def test_card_failure_does_not_block_setup_or_duplicate_the_route(stage, caplog)
 
     hass = _hass()
     hass.services = Mock()
+    hass.bus = Mock()
     route = (
         hass.http.async_register_static_paths
         if hasattr(http, "StaticPathConfig")
@@ -96,6 +97,7 @@ def test_card_failure_does_not_block_setup_or_duplicate_the_route(stage, caplog)
         failed.side_effect = RuntimeError("registration failed")
         assert asyncio.run(async_setup(hass, {}))
         assert hass.services.async_register.called
+        hass.bus.async_listen.assert_called_once()
         assert "registration failed" in caplog.text
         assert not hass.data.get(card._REGISTERED)
         failed.side_effect = None
