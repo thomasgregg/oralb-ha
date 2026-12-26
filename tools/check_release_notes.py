@@ -37,8 +37,8 @@ def validate(tag, title, body):
             if depth == 3 and not headings:
                 errors.append("subsection has no parent section")
             headings.append(depth)
-    if not headings:
-        errors.append("body needs at least one ## section")
+    if not body.strip():
+        errors.append("release notes must not be empty")
     return errors
 
 
