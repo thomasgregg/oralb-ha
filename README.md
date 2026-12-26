@@ -307,6 +307,10 @@ Follow the pacer on a mouth diagram, track morning and evening streaks
 or see today’s sessions as rings. On supported Oral-B handles, the recap
 can show the same face as the toothbrush.
 
+Sharing a toothbrush handle? Oral-B Live stores individual session assignments,
+allowing [Toothbrush Card](https://github.com/mtheli/toothbrush-card/blob/main/docs/SEVERAL_PEOPLE.md)
+to track brushing history separately for each person.
+
 Thank you, [@mtheli](https://github.com/mtheli), for continually improving
 Toothbrush Card and for all your contributions to Oral-B Live!
 
