@@ -38,6 +38,24 @@
     }
   },
   "services": {
+    "assign_session": {
+      "name": "Assign session",
+      "description": "Assign a completed brushing session to a person or clear its assignment.",
+      "fields": {
+        "entity_id": {
+          "name": "Brush sensor",
+          "description": "Choose a sensor on the brush, excluding iO Sense charger sensors."
+        },
+        "session_uid": {
+          "name": "Session ID",
+          "description": "Copy session_uid from Get sessions for this brush."
+        },
+        "person": {
+          "name": "Person",
+          "description": "Choose who brushed. Leave empty to clear the assignment."
+        }
+      }
+    },
     "get_sessions": {
       "name": "Get sessions",
       "description": "Returns completed sessions for one brush from the past 30 days, oldest first.",

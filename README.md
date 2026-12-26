@@ -307,6 +307,10 @@ Follow the pacer on a mouth diagram, track morning and evening streaks
 or see today’s sessions as rings. On supported Oral-B handles, the recap
 can show the same face as the toothbrush.
 
+Sharing a toothbrush handle? Oral-B Live stores individual session assignments,
+allowing [Toothbrush Card](https://github.com/mtheli/toothbrush-card/blob/main/docs/SEVERAL_PEOPLE.md)
+to track brushing history separately for each person.
+
 Thank you, [@mtheli](https://github.com/mtheli), for continually improving
 Toothbrush Card and for all your contributions to Oral-B Live!
 
@@ -615,6 +619,8 @@ target. If nothing matches, `sessions` is an empty list.
   "status": "ok",
   "sessions": [
     {
+      "session_uid": "c15ca7b4316f493fb28beb0a33920273",
+      "person": "person.alex",
       "started_at": "2026-12-20T06:12:00+00:00",
       "duration": 128,
       "routine_length": 120,
@@ -629,11 +635,46 @@ as `pressure_seconds`. This matches `high_pressure_seconds` on **Last session**
 for the same session. A value of `null` means unknown. A measured zero stays zero.
 
 For automatic refresh, watch both the **Session history** sensor's count
-and its `updated_at` attribute. A corrected duration changes the timestamp
+and its `updated_at` attribute. A correction or assignment changes the timestamp
 even when the count stays the same. Removing the brush integration entry
 deletes its local history. Recorder has separate retention settings.
 
 </details>
+
+### Assign a session to a person
+
+If you share a brush, you can record who brushed or correct a single session.
+Run **Get sessions** and copy the `session_uid` from the row you want. It
+stays the same if the brush later corrects the start time.
+
+In **Developer tools → Actions → Oral-B Live: Assign session**, select a
+sensor on the same brush, paste the ID and choose a Home Assistant person.
+Leave **Person** empty to clear the assignment.
+
+<details>
+<summary>Show YAML</summary>
+
+Replace the example IDs with yours. To clear the assignment, omit the
+`person` line.
+
+```yaml
+action: oralb_live.assign_session
+data:
+  entity_id: sensor.oral_b_io_brushing_time
+  session_uid: "c15ca7b4316f493fb28beb0a33920273"
+  person: person.alex
+```
+
+</details>
+
+**Get sessions** returns the current `person` entity ID when you can read
+that person. Renaming a person keeps the assignment. Deleting the person
+leaves the session unassigned. Assignments stay in local history for the
+life of the session and never change anything on the handle.
+
+You need permission to control the brush and read the selected person.
+For privacy, automations can read the assignment through **Get sessions**.
+The shared **Last session** sensor has no person attribute.
 
 ## Comparison with Home Assistant's built-in Oral-B integration
 
@@ -647,6 +688,7 @@ iO Sense support and more diagnostics.
 | Live brushing | Time, pressure, timed pacer sector, mode and state when broadcast by the brush | The same card-compatible values through the charger or a direct brush connection |
 | Dashboard cards | Home Assistant cards and [Toothbrush Card](#toothbrush-card) | Includes the [Oral-B Live card](#oral-b-live-card) and also works with Home Assistant cards and [Toothbrush Card](#toothbrush-card) |
 | Completed sessions | Not provided | Last session, duration, sessions today and up to 30 days of [local history](#get-completed-sessions) |
+| Shared toothbrush | No saved assignments | [Assign each session to a Home Assistant person](#assign-a-session-to-a-person) and see separate histories in [Toothbrush Card](#toothbrush-card) |
 | Detailed session result | Not available | Actual duration, mode, target, pressure summary, ending battery and session ID where supported |
 | Battery | Percentage | Percentage plus estimated brushing runtime remaining on the current charge, voltage, signed current and temperature where supported |
 | Additional brush information | Basic toothbrush information | Smiley, brush-head remainder, pacer setup, target duration and additional iO modes |
