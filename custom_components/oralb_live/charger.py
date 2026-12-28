@@ -25,6 +25,7 @@ from homeassistant.components.bluetooth import (
 from homeassistant.components.bluetooth.match import BluetoothCallbackMatcher
 from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.util import dt as dt_util
 
 from .charger_protocol import (
     ACTIVE_BRUSH_SESSION_STATES,
@@ -57,6 +58,7 @@ from .const import (
     CHARGER_BRIDGE_INTERVAL_SECONDS,
     CHARGER_BRIDGE_REQUEST_TIMEOUT_SECONDS,
     CHARGER_BRUSH_STATUS_EVERY_TICKS,
+    CHARGER_CONTINUATION_TIMER_ATTEMPTS,
     CHARGER_DISCOVERY_RETRY_BASE_SECONDS,
     CHARGER_DISCOVERY_RETRY_BUSY_SECONDS,
     CHARGER_DISCOVERY_RETRY_MAX_SECONDS,
@@ -77,7 +79,7 @@ from .const import (
 from .polling import charger_live_auxiliary
 
 if TYPE_CHECKING:
-    from .coordinator import OralBLiveCoordinator
+    from .coordinator import OralBLiveCoordinator, _PendingSession
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -190,6 +192,8 @@ class IOSenseBridge:
         self._retry_timer: asyncio.TimerHandle | None = None
         self._active_retries_remaining = 0
         self._stream_generation = 0
+        self._lost_at: float | None = None
+        self._lost_owner: _PendingSession | None = None
         self._session_running = False
         self._session_confirmed = False
         self._connection_brush_status: str | None = None
@@ -307,7 +311,7 @@ class IOSenseBridge:
             # while an idle snapshot or the previous connection is finishing.
             self._pickup_pending = brush_active and not self._session_running
         if self._active_retries_remaining:
-            if brush_active or not state_changed:
+            if (brush_active and not self._pickup_pending) or not state_changed:
                 return
             self._active_retries_remaining = 0
             self._cancel_retry_timer()
@@ -375,6 +379,7 @@ class IOSenseBridge:
 
     def _invalidate_association(self) -> None:
         self.address = None
+        self._lost_at = self._lost_owner = None
         self._advertisement_available = False
         self._active_retries_remaining = 0
         self._cancel_retry_timer()
@@ -485,9 +490,14 @@ class IOSenseBridge:
             or self._owns_client(self._client)
         ):
             return
-        self._retry_timer = self.hass.loop.call_later(
-            CHARGER_ACTIVE_PROBE_INTERVAL_SECONDS, self._retry_active_connection
-        )
+        wait = CHARGER_ACTIVE_PROBE_INTERVAL_SECONDS
+        # Count the post-session reads towards the first reconnect interval.
+        if (
+            self._lost_at is not None
+            and self._active_retries_remaining == CHARGER_ACTIVE_RECONNECT_ATTEMPTS
+        ):
+            wait = max(0, self._lost_at + wait - time.monotonic())
+        self._retry_timer = self.hass.loop.call_later(wait, self._retry_active_connection)
 
     @callback
     def _retry_active_connection(self) -> None:
@@ -543,7 +553,17 @@ class IOSenseBridge:
             if candidate is not None and revision and not candidate.bits & 0x40:
                 return
             recovering = self._active_retries_remaining > 0
+            if not recovering:
+                self._lost_at = self._lost_owner = None
             if recovering:
+                if self._lost_at is not None and (
+                    self._lost_owner is None
+                    or self._lost_owner is not self.parent._pending_session
+                    or self.parent._session_active
+                ):
+                    self._active_retries_remaining = 0
+                    self._lost_at = self._lost_owner = None
+                    return
                 self._active_retries_remaining -= 1
             self._last_probe_monotonic = time.monotonic()
             ble_device = bluetooth.async_ble_device_from_address(
@@ -617,7 +637,8 @@ class IOSenseBridge:
                 if not self._owns_client(client):
                     return
                 if self._session_running:
-                    self._active_retries_remaining = 0
+                    if self._lost_at is None:
+                        self._active_retries_remaining = 0
                     self._cancel_retry_timer()
                     self._ensure_live_task()
                 elif self.data.get("brush_connected"):
@@ -723,6 +744,7 @@ class IOSenseBridge:
             if self._session_running:
                 return
             self._cancel_disconnect()
+            self._lost_at = self._lost_owner = None
             self._connection_brush_status = None
             self._connection_session_status = None
         try:
@@ -935,7 +957,19 @@ class IOSenseBridge:
             ChargerCommand.SESSION_STATUS,
             ChargerCommand.BRUSH_STATUS,
         }:
-            if packet.value in ACTIVE_BRUSH_SESSION_STATES | QUIET_BRUSH_STATES:
+            lost = (
+                packet.command == ChargerCommand.BRUSH_STATUS
+                and packet.value == "not_connected"
+                and self.confirmed
+                and self._owns_client(self._client)
+            )
+            if lost:
+                self._active_retries_remaining = CHARGER_ACTIVE_RECONNECT_ATTEMPTS
+                self._lost_at = time.monotonic()
+            elif packet.value in {"charging", "idle"} or (
+                packet.value in ACTIVE_BRUSH_SESSION_STATES and self._lost_at is None
+            ):
+                self._lost_at = self._lost_owner = None
                 self._active_retries_remaining = 0
                 self._cancel_retry_timer()
             running = resolve_charger_session_running(
@@ -947,6 +981,8 @@ class IOSenseBridge:
                 self._start_session()
             else:
                 self._end_session(sampled_at=sampled_at)
+                if lost:
+                    self._lost_owner = self.parent._pending_session
                 if (
                     self.address and packet.command == ChargerCommand.BRUSH_STATUS
                     and packet.value == "charging"
@@ -968,6 +1004,8 @@ class IOSenseBridge:
             self._session_running = True
             self._session_confirmed = False
             self._provisional_timer_baseline = None
+        if self._lost_at is not None:
+            confirmed = False
         if confirmed and not self._session_confirmed:
             self._confirm_session()
         elif self._session_confirmed and not self.parent._session_active:
@@ -1023,7 +1061,10 @@ class IOSenseBridge:
         self._provisional_timer_baseline = None
         self._cancel_live_task()
         if confirmed:
-            self.parent._charger_session_ended(sampled_at=sampled_at)
+            if self._connection_brush_status == "not_connected":
+                self.parent._charger_session_ended(sampled_at=sampled_at, lost=True)
+            else:
+                self.parent._charger_session_ended(sampled_at=sampled_at)
         if schedule_disconnect:
             self._schedule_disconnect()
 
@@ -1056,11 +1097,54 @@ class IOSenseBridge:
         first_sector_missing = False
         continuation_reads = 0
         stream_started = time.monotonic()
+        first: tuple[int, float, bytes] | None = None
         try:
             while owns_stream():
                 started = time.monotonic()
                 reading_continuation = False
-                if not self._session_confirmed:
+                if not self._session_confirmed and self._lost_at is not None:
+                    # A reconnect reporting run may still be replaying a timer.
+                    # Require an advancing pair before resuming the old session.
+                    value = await self._async_passthrough("FF08")
+                    if not owns_stream():
+                        return
+                    if (
+                        self._lost_owner is not self.parent._pending_session
+                        or self.parent._session_active
+                    ):
+                        self._active_retries_remaining = 0
+                        self._handle_client_disconnect(client)
+                        return
+                    if (
+                        value
+                        and len(value) >= 2
+                        and value[1] < 60
+                        and value[0] * 60 + value[1] <= MAX_SESSION_SECONDS
+                    ):
+                        seconds = value[0] * 60 + value[1]
+                        now = time.monotonic()
+                        if (
+                            first is not None
+                            and seconds > first[0]
+                            and abs(seconds - first[0] - (now - first[1])) <= 2
+                            and self.parent.plausible_recovery(
+                                self._lost_owner, first[0], seconds, now
+                            )
+                        ):
+                            self._lost_at = self._lost_owner = None
+                            self._active_retries_remaining = 0
+                            self._confirm_session()
+                            for sample in (first[2], value):
+                                await self.parent._async_apply_charger_passthrough("FF08", sample)
+                        else:
+                            first = (seconds, now, value)
+                    if (
+                        tick + 1 >= CHARGER_CONTINUATION_TIMER_ATTEMPTS
+                        and not self._session_confirmed
+                    ):
+                        self._handle_client_disconnect(client)
+                        return
+                elif not self._session_confirmed:
                     # pre_run is also emitted in the handle settings menu.
                     if tick > 0 and tick % CHARGER_BRUSH_STATUS_EVERY_TICKS == 0:
                         await self._async_get(ChargerCommand.BRUSH_STATUS)
@@ -1104,7 +1188,9 @@ class IOSenseBridge:
                     elif action == "BRUSH_STATUS":
                         status = await self._async_get(ChargerCommand.BRUSH_STATUS)
                         if owns_stream() and (status is None or status.value == "run"):
-                            self.parent._charger_status_polled(running=status is not None)
+                            self.parent._charger_status_polled(
+                                running=status is not None, sampled_at=self._request_started
+                            )
                     else:
                         value = await self._async_passthrough(action)
                         if action == "FF09" and live_tick == 2:
@@ -1153,6 +1239,40 @@ class IOSenseBridge:
                 self.parent.data["live"] = False
                 self.parent._push()
 
+    async def _async_retry_record(
+        self, client: BleakClientWithServiceCache, generation: int
+    ) -> None:
+        """Retry one complete pair on the same connection and physical stop."""
+        owner = self.parent._pending_session
+        association = self.parent._charger_association_generation
+
+        def current() -> bool:
+            return (
+                self._owns_client(client)
+                and not self._pickup_pending
+                and not self._session_running
+                and generation == self._stream_generation
+                and association == self.parent._charger_association_generation
+                and owner is not None
+                and owner is self.parent._pending_session
+                and self.data.get("brush_connected") is True
+            )
+
+        await asyncio.sleep(CHARGER_BRIDGE_INTERVAL_SECONDS)
+        if not current() or not self.parent.needs_charger_record_retry():
+            return
+        _LOGGER.debug("iO Sense retrying retained session and clock on the idle link")
+        record = await self._async_passthrough("FF29")
+        if not record or not current():
+            return
+        record_at = dt_util.utcnow()
+        clock = await self._async_passthrough("FF22")
+        if not current() or not clock or len(clock) < 4:
+            return
+        # Commit both at once. A failed clock read must not leave new record
+        # bytes paired with an old clock, or discard a recoverable old pair.
+        self.parent.accept_charger_retry(record, clock, record_at)
+
     def _schedule_disconnect(self) -> None:
         if self._disconnect_task and not self._disconnect_task.done():
             return
@@ -1172,7 +1292,23 @@ class IOSenseBridge:
                 # delaying the read made the battery remain at its pre-session
                 # value on chargers that release the brush quickly.
                 await self._async_post_session_sync(force=True)
-            await asyncio.sleep(CHARGER_IDLE_DISCONNECT_SECONDS)
+            if not self._active_retries_remaining:
+                # The retry shares the normal idle disconnect budget. It never
+                # occupies a live polling slot or starts a new BLE connection.
+                deadline = self.hass.loop.time() + CHARGER_IDLE_DISCONNECT_SECONDS
+                if (
+                    self._owns_client(client)
+                    and not self._pickup_pending
+                    and generation == self._stream_generation
+                    and self.data.get("brush_connected")
+                    and self.parent.needs_charger_record_retry()
+                ):
+                    try:
+                        async with asyncio.timeout(CHARGER_IDLE_DISCONNECT_SECONDS):
+                            await self._async_retry_record(client, generation)
+                    except TimeoutError:
+                        _LOGGER.debug("iO Sense record retry reached the idle deadline")
+                await asyncio.sleep(max(0, deadline - self.hass.loop.time()))
             if (
                 not self._pickup_pending
                 and self._owns_client(client)
@@ -1180,6 +1316,7 @@ class IOSenseBridge:
                 and generation == self._stream_generation
             ):
                 await self._async_disconnect()
+                self._schedule_active_reconnect()
 
         self._disconnect_task = self.hass.async_create_task(_release())
 
@@ -1197,9 +1334,15 @@ class IOSenseBridge:
             return
         was_running = self._session_running
         self._detach_client()
-        if was_running and not self._stopping and self.address and self.available:
+        if (
+            was_running
+            and self._lost_at is None
+            and not self._stopping
+            and self.address
+            and self.available
+        ):
             self._active_retries_remaining = CHARGER_ACTIVE_RECONNECT_ATTEMPTS
-            self._schedule_active_reconnect()
+        self._schedule_active_reconnect()
 
     def _detach_client(self) -> None:
         """Invalidate connection-owned work before releasing its BLE resources."""

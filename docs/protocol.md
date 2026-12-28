@@ -619,6 +619,14 @@ with a five-second interval between attempts while the charger is reachable.
 An advertisement that changes only unrelated fields leaves this recovery
 pending.
 
+When a verified charger reports `not_connected` during a confirmed run,
+the bridge releases its live stream and uses the same retry budget during
+the existing pause grace. The first interval includes time spent on stop
+reads. A returning charger must provide two plausible, increasing `FF08`
+values within three attempts. A continuing timer can resume the session.
+A clear timer reset goes through the normal new-session checks. Docking,
+a different owner or expiry prevents recovery against the old session.
+
 Scanner history can expire while a verified GATT connection still carries
 live data. That connection keeps its session and availability. If the link
 also goes away, the charger is verified again when it returns, including
@@ -983,6 +991,12 @@ The live watchdog checks for 15 seconds without useful replies. The idle
 disconnect delay remains 3 seconds. These limits do not delay publication
 of a valid response.
 
+Each live bridge pressure reading covers at most three polling intervals
+(three seconds). A fresh reading renews that limit. The timer tick clears
+stale pressure, and time accounting uses the same deadline even if the
+tick runs late. If high and low pressure time together exceed the recorded
+duration, both durations are unknown. This leaves the reading counts intact.
+
 ### Menu, pickup and docking
 
 Handle state 8 starts a provisional menu. A newer verified charger
@@ -998,7 +1012,8 @@ When a confirmed stream ends in idle, a charging report from the paired
 charger can resolve that idle state too. A report sampled before the stop
 cannot clear it. A newer handle state supersedes that idle observation.
 
-The three-second idle delay starts after post-session reads finish. A
+The three-second idle delay starts after the initial post-session reads.
+Active recovery after contact loss can release the connection sooner. A
 pickup during those reads or the idle delay triggers a status check on the
 verified client. The bridge finishes an in-flight request,
 skips remaining optional stop reads and cancels release before checking
@@ -1008,7 +1023,9 @@ a new connection once cleanup finishes.
 
 While `pre_run` remains provisional, fresh handle evidence can still start
 or end a passive session. Once the bridge confirms brushing, it owns
-live state. A menu without further evidence expires after 90 seconds.
+live state. A menu or post-brushing summary (states 9 and 10) without
+further evidence expires after 90 seconds. A verified charging report
+sampled strictly after a summary immediately replaces it with charging.
 Advancing direct timer notifications refresh that deadline. Expiry clears
 the display without starting a sync or adding a session. A later verified
 charging report can resolve the unknown state. A later summary with
@@ -1160,13 +1177,22 @@ window allows an advancing timer pair to reconnect that active fragment to
 its counted predecessor. A restart after expiry gets no such extension.
 There is no polling or additional sleep for this check.
 
-After the pause window closes, a matching summary advertisement can still
-extend the last iO Sense session. It must arrive within 40 seconds of the
-stop, match the observed mode and belong to the same run. The gain is
-limited to five seconds and to the time from the last brush timer reading
-to the stop, allowing one second for rounding. A new run or a saved
-`FF29` result prevents this correction. The start and count stay unchanged.
-This uses existing broadcasts without scheduling another Bluetooth read.
+A single `SummaryWindow` validates handle summaries while a bridge session
+is pending and after publication. A summary must match the brush mode,
+charger association and session, arrive within 40 seconds of the stop,
+and be at most 15 seconds old. A new run, docking or a retained result
+prevents an old summary from rewriting the session. Rejected summaries
+cannot advance the pending duration through the general timer handler.
+
+The last native timer anchors the total gain across repeated packets.
+A confirmed quiet response bounds progress at request time, with one
+second for rounding. After `not_connected`, the summary sample time
+bounds possible progress. Gains over five seconds require positive
+`BRUSH_STATUS=run` samples after the timer reading, with no gap longer
+than the 15-second watchdog up to that bound. An unrelated charger reply
+or a display tick cannot prove continued brushing. A matching stored
+record can still refine the same row, including a downward correction,
+without changing its assignment or counting another session.
 
 After a missed stop, a confirmed session can end at the last motor sample
 when the brush goes unavailable beyond the pause grace and no live owner
@@ -1239,6 +1265,16 @@ disconnected. Once the charger releases the private connection, passthrough
 reads fail. Cached `BRUSH_DATA` cannot reconnect the brush. If the charger
 cannot retrieve the completed `FF29` at the stop, Oral-B Live keeps its
 local summary and can retry on a subsequent charger-managed connection.
+
+For a supported protocol and a pending bridge session, the normal stop
+reads still start with battery and display face. When the stored record
+or clock is missing, invalid or from a previous session, a connected
+bridge can retry `FF29` and `FF22` once. The retry starts one second into
+the existing three-second idle delay. It checks the client, association,
+stream and pending session before using either reply. A pickup interrupts
+the retry. An incomplete pair cannot overwrite the original pair.
+This adds no periodic poll or dedicated connection. A reload allows an
+already received record to finish updating the history before sensors unload.
 
 ## Charger-native diagnostics
 

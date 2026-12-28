@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .const import SESSION_TIMER_RESET_MAX_SECONDS
+from .const import (
+    CHARGER_LIVE_RESPONSE_TIMEOUT_SECONDS,
+    SESSION_TIMER_RESET_MAX_SECONDS,
+    SYNC_ADVERTISEMENT_MAX_AGE_SECONDS,
+)
+
+# An iO 10 delivered a summary 35.64 s after bridge idle. Delivery jitter
+# never adds time to the actual brushing interval.
+BRIDGE_SUMMARY_WINDOW_SECONDS = 40
+_BRIDGE_SUMMARY_MAX_GAIN_SECONDS = 5
 
 
 @dataclass
@@ -72,3 +81,35 @@ class SectorValidator:
         self.candidate = None
         self.previous = quadrant
         return True
+
+
+@dataclass(frozen=True)
+class SummaryWindow:
+    """Evidence captured at a bridge stop, independent of publication time."""
+
+    anchor: tuple[int, float]
+    observed: float
+    received: float
+    lost: bool
+    last_run: float | None
+    association: int
+
+    def accepts(self, seconds: int, sample: float, now: float) -> bool:
+        """Bound total progress from the last native timer, even across repeats."""
+        if not (
+            self.received <= sample <= now <= self.received + BRIDGE_SUMMARY_WINDOW_SECONDS
+            and now - sample <= SYNC_ADVERTISEMENT_MAX_AGE_SECONDS
+        ):
+            return False
+        # A disconnect gives no physical stop time. A confirmed quiet read
+        # bounds progress at request time, excluding Bluetooth latency.
+        end = sample if self.lost else self.observed
+        start, seen = self.anchor
+        gain = seconds - start
+        if not 0 <= gain <= end - seen + 1:
+            return False
+        return gain <= _BRIDGE_SUMMARY_MAX_GAIN_SECONDS or (
+            self.last_run is not None
+            and seen < self.last_run <= self.observed
+            and end - self.last_run <= CHARGER_LIVE_RESPONSE_TIMEOUT_SECONDS
+        )

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
@@ -68,6 +69,7 @@ from .const import (
     CHAR_STATUS_BLOB,
     CONNECT_RETRIES,
     CHARGER_BRIDGE_INTERVAL_SECONDS,
+    CHARGER_LIVE_RESPONSE_TIMEOUT_SECONDS,
     CHARGER_BRUSH_STATUS_EVERY_TICKS,
     CHARGER_CONTINUATION_TIMER_ATTEMPTS,
     CONNECTION_MODE_CHARGER,
@@ -122,6 +124,7 @@ from .const import (
 )
 from .history import SessionHistory, record_key
 from .protocol import (
+    SESSION_RECORD_DECODERS,
     advance_pacer_progress,
     advance_session_timer_evidence,
     decode_advertisement_pressure,
@@ -139,15 +142,17 @@ from .protocol import (
     parse_ring_color,
 )
 from .protocol6_probe import PROBE_IDENTITY, ProbeError, inspect_records
-from .validation import SectorValidator, TimerValidator
+from .validation import (
+    BRIDGE_SUMMARY_WINDOW_SECONDS,
+    SectorValidator,
+    SummaryWindow,
+    TimerValidator,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _SESSION_SYNC_RESOLVED_RESULTS = frozenset(("new", "unsupported"))
 
-# A handle summary arrived 35.64 s after bridge idle on an iO 10.
-# Allow delivery jitter without extending pause grace or packet freshness.
-_BRIDGE_SUMMARY_WINDOW_SECONDS = 40
-_BRIDGE_SUMMARY_MAX_GAIN_SECONDS = 5
+_PRESSURE_FRESHNESS_SECONDS = 3 * CHARGER_BRIDGE_INTERVAL_SECONDS
 _BRIDGE_DISPLAY_JITTER_SECONDS = 2
 
 
@@ -289,11 +294,17 @@ class OralBLiveCoordinator:
             "sessions_today": None,
         }
         self.available = False
+        self._latest_handle_sample: float | None = None
+        self._deferred_records: set[asyncio.Task] = set()
         self._menu_timer: asyncio.TimerHandle | None = None
         self._menu_sample: float | None = None
         self._expired_menu_timer: tuple[float, int] | None = None
         self._dock_sample: float | None = None
         self._bridge_idle_since: float | None = None
+        self._pending_bridge_stop = 0.0
+        self._summary_window: SummaryWindow | None = None
+        self._last_linked_run: float | None = None
+        self._pending_bridge_loss = False
         self._live_dock: float | None = None
         self._live_pickup: float | None = None
         self._charger_state_fresh: bool | None = None
@@ -335,6 +346,7 @@ class OralBLiveCoordinator:
         self._session_high_pressure_time = 0.0
         self._session_low_pressure_time = 0.0
         self._session_pressure_state_started: float | None = None
+        self._pressure_deadline: float | None = None
         self._session_pressure_samples = 0
         self._session_pressure_force_total = 0
         self._session_pressure_force_samples = 0
@@ -556,6 +568,31 @@ class OralBLiveCoordinator:
         payload = service_info.manufacturer_data.get(ORALB_MANUFACTURER_ID)
         if not payload or len(payload) < 11:
             return
+        sample = getattr(service_info, "time", None)
+        state_raw = payload[ADV_IDX_STATE]
+        now = time.monotonic()
+        if (
+            self._summary_window
+            and now > self._summary_window.received + BRIDGE_SUMMARY_WINDOW_SECONDS
+        ):
+            self._summary_window = None
+        if not isinstance(sample, (int, float)):
+            if track_session and self._summary_window and state_raw in {9, 10}:
+                return
+            sample = now
+        if not math.isfinite(sample):
+            return
+        if (
+            track_session
+            and self._summary_window
+            and state_raw in {9, 10}
+            and (
+                not self._summary_window.received <= sample <= now
+                or now - sample > SYNC_ADVERTISEMENT_MAX_AGE_SECONDS
+                or payload[ADV_IDX_TIME_LO] >= 60
+            )
+        ):
+            return
         self._advertisement_available = True
         self.data["rssi"] = service_info.rssi
         self._apply_device_identity(
@@ -563,10 +600,6 @@ class OralBLiveCoordinator:
             payload[ADV_IDX_PROTOCOL],
             payload[ADV_IDX_FIRMWARE],
         )
-        sample = getattr(service_info, "time", None)
-        if not isinstance(sample, (int, float)):
-            sample = time.monotonic()
-        state_raw = payload[ADV_IDX_STATE]
         if self._dock_sample is not None and sample < self._dock_sample:
             self._push()
             return
@@ -586,6 +619,10 @@ class OralBLiveCoordinator:
         ):
             self._push()
             return
+        if track_session:
+            if self._latest_handle_sample is not None and sample < self._latest_handle_sample:
+                return
+            self._latest_handle_sample = min(sample, now)
         if state_raw == 4:
             self._dock_sample = sample
         self._expired_menu_sample = None
@@ -623,8 +660,27 @@ class OralBLiveCoordinator:
             track_session and state_raw in {9, 10} and payload[ADV_IDX_TIME_LO] < 60
             and self._match_late_bridge_summary(sample, seconds, payload[ADV_IDX_MODE])
         )
+        pending = self._pending_session
+        # A rejected bridge tail can still update the display. Never offer it
+        # to either generic timer update or advance the stored record generation.
+        if track_session and not self._session_active and not matched_summary:
+            if self._summary_window and state_raw in {9, 10}:
+                track_session = False
+            elif (
+                state_raw not in PASSIVE_SESSION_ACTIVE_STATES
+                and pending is not None
+                and pending.source == DATA_SOURCE_CHARGER
+                and pending.logical_generation == self._session_generation
+                and pending.face_generation == self._session_face_generation
+            ):
+                if (
+                    sample < self._pending_bridge_stop
+                    or not 0 <= now - sample <= SYNC_ADVERTISEMENT_MAX_AGE_SECONDS
+                ):
+                    return
+                track_session = False
         self.data["data_source"] = DATA_SOURCE_ADVERTISEMENT
-        if state_raw == 8:
+        if state_raw in {8, 9, 10}:
             self._menu_sample = sample
         self.data["time"] = seconds
         # Capture the final timer from a quiet advertisement before the state
@@ -678,46 +734,43 @@ class OralBLiveCoordinator:
                 self._maybe_schedule_sync()
 
     def _match_late_bridge_summary(self, sample: float, seconds: int, mode: int) -> bool:
-        """Reconcile the first handle summary after an iO Sense idle edge."""
-        stopped = self._bridge_idle_since
-        recent = self._recent_finalized_session
-        now = time.monotonic()
-        if stopped is not None:
-            _LOGGER.debug(
-                "%s: handle summary %.3fs after bridge idle, age %.3fs, "
-                "timer %ss, mode %s, last duration %ss",
-                self.name, now - stopped, now - sample, seconds, mode,
-                recent.duration if recent else None,
-            )
-        # A new state clears the idle edge. Require both the packet and its
-        # delivery to be recent, with no intervening run or retained record.
+        """Use the same evidence for pending and already published bridge sessions."""
+        window = self._summary_window
+        recent = self._pending_session or self._recent_finalized_session
         if (
-            stopped is None or not stopped <= sample <= now
-            or now - stopped > _BRIDGE_SUMMARY_WINDOW_SECONDS
-            or now - sample > SYNC_ADVERTISEMENT_MAX_AGE_SECONDS
-            or self._session_active or self._pending_session is not None
-            or recent is None or recent.source != DATA_SOURCE_CHARGER
+            window is None
+            or self._session_active
+            or recent is None
+            or window.association != self._charger_association_generation
+            or recent.source != DATA_SOURCE_CHARGER
             or recent.duration_source != "brush timer"
             or recent.logical_generation != self._session_generation
             or recent.face_generation != self._session_face_generation
             or recent.mode in (None, "off", "settings")
             or MODES.get(mode) != recent.mode
-            or self.data["last_session_source"] != DATA_SOURCE_CHARGER
+            or seconds < recent.duration
+            or not window.accepts(seconds, sample, time.monotonic())
+        ):
+            return False
+        _LOGGER.debug(
+            "%s: plausible bridge summary %ss after %.3fs, native %ss, last run %s, lost %s",
+            self.name,
+            seconds,
+            sample - window.received,
+            window.anchor[0],
+            window.last_run,
+            window.lost,
+        )
+        if self._pending_session is not None:
+            return True
+        if (
+            self.data["last_session_source"] != DATA_SOURCE_CHARGER
             or self.data["last_session_start"] != recent.start
             or self.data["last_session_duration"] != recent.duration
             or (recent.start, recent.duration) not in self._pending_passive_sessions
         ):
             return False
-        # Bound progress at the stop, never at the later summary receipt.
-        # Allow one second for rounding. Display ticks supply no evidence.
-        anchor = self._charger_timer_anchor
         delta = seconds - recent.duration
-        if (
-            anchor is None or anchor[0] != recent.duration
-            or not 0 <= delta <= _BRIDGE_SUMMARY_MAX_GAIN_SECONDS
-            or delta > stopped - anchor[1] + 1
-        ):
-            return False
         if delta:
             index = self._pending_passive_sessions.index((recent.start, recent.duration))
             self._pending_passive_sessions[index] = (recent.start, seconds)
@@ -746,10 +799,18 @@ class OralBLiveCoordinator:
             and not (self.charger and self.charger.confirmed)
         )
 
+    def _transient_display(self) -> bool:
+        return self._unconfirmed_menu() or (
+            not self._stopping
+            and self.data["state_raw"] in {9, 10}
+            and not self._session_active
+            and not (self.charger and self.charger.confirmed)
+        )
+
     def _arm_menu_timer(self) -> None:
         sample = self._menu_sample
         self._cancel_menu_timer()
-        if not self._unconfirmed_menu():
+        if not self._transient_display():
             return
         now = time.monotonic()
         self._menu_sample = sample if sample is not None else now
@@ -760,7 +821,7 @@ class OralBLiveCoordinator:
 
     @callback
     def _expire_menu(self, sample: float) -> None:
-        if sample != self._menu_sample or not self._unconfirmed_menu():
+        if sample != self._menu_sample or not self._transient_display():
             return
         self._direct_menu_seconds = None
         if self._session_active and self._session_timer_baseline is not None:
@@ -772,7 +833,7 @@ class OralBLiveCoordinator:
             state=None, state_raw=None, time=None, sector=None,
             sector_raw=None, sector_timer=None,
         )
-        _LOGGER.debug("%s: expired unconfirmed selection menu", self.name)
+        _LOGGER.debug("%s: expired transient brush state", self.name)
         self._push()
 
     def _observe_pickup(self, sample: float) -> None:
@@ -812,6 +873,16 @@ class OralBLiveCoordinator:
         """Resolve a quiet state or remember a dock between live status polls."""
         if self._stopping or self._direct_state_seen:
             return
+        if (
+            self.data["state_raw"] in {9, 10}
+            and self._menu_sample is not None
+            and sample <= self._menu_sample
+        ):
+            return
+        if self._summary_window and sample > self._summary_window.received:
+            self._summary_window = None
+        if self._pending_bridge_loss and sample > self._pending_bridge_stop:
+            self._pending_bridge_loss = False
         if self.data["live"] or (self.charger and self.charger.confirmed):
             timer = self._bridge_timer.accepted
             if (
@@ -830,7 +901,7 @@ class OralBLiveCoordinator:
             wake = self._expired_menu_sample
             if wake is None:
                 wake = self._pickup_sample
-        elif not self._unconfirmed_menu():
+        elif not self._transient_display():
             if (
                 self.data["state_raw"] == 4 and not self._stopping
                 and (self._dock_sample is None or sample > self._dock_sample)
@@ -844,7 +915,7 @@ class OralBLiveCoordinator:
         self.data["data_source"] = source
         self._apply_state(4, track_session=False)
         self._charger_state_fresh = True if source == DATA_SOURCE_CHARGER else None
-        _LOGGER.debug("%s: menu cleared by charging via %s", self.name, source)
+        _LOGGER.debug("%s: transient state cleared by charging via %s", self.name, source)
         self._push()
 
     def live_field_available(self, key: str) -> bool:
@@ -1321,6 +1392,32 @@ class OralBLiveCoordinator:
             and self._continuation_reads < CHARGER_CONTINUATION_TIMER_ATTEMPTS
         )
 
+    def plausible_recovery(
+        self, owner: _PendingSession | None, initial: int, current: int, now: float
+    ) -> bool:
+        """Accept continuing progress or a clear reset within the existing pause grace."""
+        anchor = self._charger_timer_anchor
+        if (
+            owner is not self._pending_session
+            or owner is None
+            or anchor is None
+            or not self._pending_bridge_loss
+        ):
+            return False
+        if initial < owner.duration:
+            return (
+                current < owner.duration
+                and initial <= now - self._pending_bridge_stop + SESSION_TIMER_RESET_MAX_SECONDS
+                and (
+                    initial <= SESSION_TIMER_RESET_MAX_SECONDS
+                    or owner.duration - current > SESSION_TIMER_RESET_MAX_SECONDS
+                )
+            )
+        return (
+            initial > owner.duration
+            and current <= anchor[0] + now - anchor[1] + SESSION_TIMER_RESET_MAX_SECONDS
+        )
+
     def _continuation_read_finished(self) -> None:
         """Count attempts, including missing packets, against the existing budget."""
         self._continuation_reads += 1
@@ -1347,6 +1444,7 @@ class OralBLiveCoordinator:
             self.data["sector_timer"] = 0
             self._pacer_anchor = None
         self._charger_timer_anchor = (seconds, now)
+        self._last_linked_run = None
         self._charger_timer_stalled = False
         self._charger_estimate_limit = None
         self._apply_state(RUNNING_STATE, confirm_session=confirmed)
@@ -1371,7 +1469,9 @@ class OralBLiveCoordinator:
         self._start_charger_ticker()
         self._push()
 
-    def _charger_session_ended(self, *, sampled_at: float | None = None) -> None:
+    def _charger_session_ended(
+        self, *, sampled_at: float | None = None, lost: bool = False
+    ) -> None:
         """Finish the locally reconstructed charger-bridge session."""
         quiet_state = (
             4 if self.charger and self.charger.data.get("brush_charging") else 2
@@ -1381,8 +1481,22 @@ class OralBLiveCoordinator:
         self._advance_charger_timer(sampled_at=sampled_at)
         self._cancel_charger_ticker()
         self._apply_state(quiet_state)
+        self._pending_bridge_stop = time.monotonic()
+        observed = self._pending_bridge_stop if sampled_at is None else sampled_at
+        anchor = self._charger_timer_anchor
+        self._summary_window = None
+        if quiet_state == 2 and anchor and anchor[0] > 0 and not self._live_dock:
+            self._summary_window = SummaryWindow(
+                anchor=anchor,
+                observed=observed,
+                received=self._pending_bridge_stop,
+                lost=lost,
+                last_run=self._last_linked_run,
+                association=self._charger_association_generation,
+            )
+        self._pending_bridge_loss = lost
         if quiet_state == 2:
-            self._bridge_idle_since = time.monotonic()
+            self._bridge_idle_since = self._pending_bridge_stop
         self._live_dock = self._live_pickup = None
         self._charger_state_fresh = True if quiet_state == 4 else None
         self._bridge_timer = TimerValidator()
@@ -1530,6 +1644,62 @@ class OralBLiveCoordinator:
             )
         self._push()
 
+    def needs_charger_record_retry(self) -> bool:
+        """Check the pending stop without publishing or consuming the cached pair."""
+        pending = self._pending_session
+        if (
+            self._stopping
+            or self._session_active
+            or self._pending_bridge_loss
+            or pending is None
+            or pending.source != DATA_SOURCE_CHARGER
+            or pending.logical_generation != self._session_generation
+            or pending.face_generation != self._session_face_generation
+        ):
+            return False
+        protocol = self.data.get("protocol_version")
+        return protocol in SESSION_RECORD_DECODERS and not self._matches_pending_record(
+            self._charger_session_record,
+            self._charger_session_rtc,
+            self._charger_session_rtc_sampled_at,
+        )
+
+    def _matches_pending_record(
+        self, payload: bytes | None, clock: bytes | None, sampled_at: datetime | None
+    ) -> bool:
+        """Check record identity and start time using the same clock as reconciliation."""
+        pending = self._pending_session
+        if not payload or not clock or len(clock) < 4 or sampled_at is None or pending is None:
+            return False
+        record = decode_session_record(
+            payload,
+            protocol_version=self.data.get("protocol_version"),
+            model_id=self.data.get("model_id"),
+            firmware_revision=self.data.get("firmware_revision"),
+        ).value
+        if not record:
+            return False
+        stamp = int(record["session_timestamp"])
+        duration = int(record["duration"])
+        age = int.from_bytes(clock[:4], "little") - stamp
+        if stamp <= 0 or not 0 < duration <= MAX_SESSION_SECONDS or age < duration:
+            return False
+        key = (stamp, int(record["session_id"]), int(record["user_id"]))
+        return key not in self._session_record_keys and _matches_observation(
+            sampled_at - timedelta(seconds=age), duration, pending.start, pending.duration
+        )
+
+    def accept_charger_retry(self, record: bytes, clock: bytes, record_at: datetime) -> None:
+        """Keep the replacement pair only if it resolves this pending stop."""
+        now = dt_util.utcnow()
+        if not self._matches_pending_record(record, clock, now):
+            return
+        self._charger_session_record = record
+        self._charger_session_rtc = clock
+        self._charger_session_record_sampled_at = record_at
+        self._charger_session_rtc_sampled_at = now
+        self._charger_record_generation = (self._session_generation, self._session_face_generation)
+
     def _clear_charger_record(self) -> None:
         self._charger_session_record = None
         self._charger_session_record_sampled_at = None
@@ -1553,7 +1723,7 @@ class OralBLiveCoordinator:
             self._session_generation, self._session_face_generation
         )
         self._clear_charger_record()
-        self.hass.async_create_background_task(
+        task = self.hass.async_create_background_task(
             self._async_apply_deferred_charger_session_record(
                 record,
                 rtc,
@@ -1564,6 +1734,14 @@ class OralBLiveCoordinator:
             ),
             "oralb_live_deferred_session_record",
         )
+        self._deferred_records.add(task)
+        task.add_done_callback(self._deferred_records.discard)
+
+    async def async_prepare_unload(self) -> None:
+        """Let an already received record refine the stop before sensors unload."""
+        self.publish_stopped_session()
+        if self._deferred_records:
+            await asyncio.gather(*self._deferred_records)
 
     async def _async_apply_deferred_charger_session_record(
         self,
@@ -1601,9 +1779,17 @@ class OralBLiveCoordinator:
             self._reset_session_sync_retry()
             self._push()
 
-    def _charger_status_polled(self, *, running: bool) -> None:
+    def _charger_status_polled(self, *, running: bool, sampled_at: float | None = None) -> None:
         """Limit estimates after a missed poll without inferring a motor stop."""
         if running:
+            when = time.monotonic() if sampled_at is None else sampled_at
+            # Require positive motor samples all the way from the timer.
+            # A single run reply after a long gap cannot fill that gap.
+            if self._last_linked_run is not None:
+                if when > self._last_linked_run + CHARGER_LIVE_RESPONSE_TIMEOUT_SECONDS:
+                    self._last_linked_run = None
+                elif self._last_linked_run < when <= time.monotonic():
+                    self._last_linked_run = when
             self._charger_estimate_limit = None
         elif self._charger_estimate_limit is None and self._charger_timer_anchor:
             # Allow one normal status interval from the latest timer reading.
@@ -1636,6 +1822,7 @@ class OralBLiveCoordinator:
             )
         )
         self._charger_timer_anchor = (seconds, now)
+        self._last_linked_run = now
         # With actual forward progress, let the clock catch up to a small
         # display lead. Never mask a native rollback or a session boundary.
         hold_display = (
@@ -1690,6 +1877,7 @@ class OralBLiveCoordinator:
                 await asyncio.sleep(max(0.0, next_tick - time.monotonic()))
                 if self._stopping or not self._session_active:
                     return
+                self._expire_pressure(time.monotonic())
                 self._advance_charger_timer()
                 self.data["data_source"] = DATA_SOURCE_CHARGER
                 self.data["live"] = True
@@ -2555,6 +2743,11 @@ class OralBLiveCoordinator:
         parsed = decoded.value
         if parsed is None:  # Defensive guard for future decoder implementations.
             return "invalid"
+        if (
+            round(parsed["high_pressure_time"] + parsed["low_pressure_time"], 1)
+            > parsed["duration"]
+        ):
+            parsed = dict(parsed, high_pressure_time=None, low_pressure_time=None)
         session_ts = int(parsed["session_timestamp"])
         duration = int(parsed["duration"])
         mode_raw = int(parsed["mode_raw"])
@@ -2807,12 +3000,15 @@ class OralBLiveCoordinator:
         was_recent_tail_candidate = self._late_continuation_candidate is not None
         self._charger_state_fresh = None
         self._bridge_idle_since = None
+        if raw not in (9, 10):
+            self._summary_window = None
         self._expired_menu_sample = None
         self._pickup_sample = None
         if raw != 8:
             self._direct_menu_seconds = None
             self._expired_menu_timer = None
-            self._cancel_menu_timer()
+            if raw not in {9, 10}:
+                self._cancel_menu_timer()
         self.data["state_raw"] = raw
         self.data["state"] = STATES.get(raw, f"unknown_state_{raw}")
 
@@ -2837,7 +3033,7 @@ class OralBLiveCoordinator:
             elif raw not in session_states and previous_tracked in session_states:
                 session_recorded = self._end_session()
 
-        if raw == 8:
+        if raw in {8, 9, 10}:
             if self.mode == CONNECTION_MODE_LIVE and self._direct_state_seen:
                 self._menu_sample = time.monotonic()
             self._arm_menu_timer()
@@ -3180,6 +3376,11 @@ class OralBLiveCoordinator:
         low_pressure_time = (
             round(pending.low_pressure_time, 1) if has_pressure_samples else None
         )
+        if (
+            pending.source == DATA_SOURCE_CHARGER
+            and round(pending.high_pressure_time + pending.low_pressure_time, 1) > pending.duration
+        ):
+            high_pressure_time = low_pressure_time = None
         average_pressure = (
             round(pending.pressure_force_total / pending.pressure_force_samples)
             if pending.pressure_force_samples
@@ -3371,6 +3572,7 @@ class OralBLiveCoordinator:
         self._session_high_pressure_time = 0.0
         self._session_low_pressure_time = 0.0
         self._session_pressure_state_started = None
+        self._pressure_deadline = None
         self._session_pressure_samples = 0
         self._session_pressure_force_total = 0
         self._session_pressure_force_samples = 0
@@ -3724,12 +3926,21 @@ class OralBLiveCoordinator:
         """Accumulate time spent in the previous sampled pressure state."""
         if self._session_pressure_state_started is None:
             return
+        if self._pressure_deadline is not None:
+            observed = min(self._pressure_deadline, observed)
         elapsed = max(0.0, observed - self._session_pressure_state_started)
         if self._last_pressure == "high":
             self._session_high_pressure_time += elapsed
         elif self._last_pressure == "low":
             self._session_low_pressure_time += elapsed
         self._session_pressure_state_started = observed
+
+    def _expire_pressure(self, now: float) -> None:
+        """Stop accumulating a stale bridge reading even if the ticker was delayed."""
+        if self._pressure_deadline is not None and now > self._pressure_deadline:
+            self._accumulate_session_pressure_time(self._pressure_deadline)
+            self._session_pressure_state_started = self._last_pressure = None
+            self._clear_pressure()
 
     def _track_session_pressure(self, pressure: str, force: int | None = None) -> None:
         """Track a locally sampled pressure summary for the active session."""
@@ -4070,6 +4281,7 @@ class OralBLiveCoordinator:
         if not self.is_brushing():
             self._clear_pressure()
             return
+        self._expire_pressure(time.monotonic())
         raw = bytes(payload)
         parsed = parse_pressure_sample(raw)
         self.data["pressure_raw"] = raw.hex()
@@ -4082,6 +4294,11 @@ class OralBLiveCoordinator:
         self.data["motor_target_raw"] = parsed["motor_target_raw"]
         self.data["pressure_source"] = source or self.data.get("data_source")
         self._track_session_pressure(self.data["pressure"], self.data["pressure_force"])
+        self._pressure_deadline = (
+            time.monotonic() + _PRESSURE_FRESHNESS_SECONDS
+            if source == DATA_SOURCE_CHARGER
+            else None
+        )
 
     def _apply_advertisement_pressure(self, status: int, *, current: bool) -> None:
         """Apply active contact feedback from advertisement status byte 4."""
@@ -4098,6 +4315,7 @@ class OralBLiveCoordinator:
 
     def _clear_pressure(self) -> None:
         """Clear transient pressure and source-specific live diagnostics."""
+        self._pressure_deadline = None
         self.data["pressure"] = None
         self.data["pressure_raw"] = None
         self.data["pressure_source"] = None

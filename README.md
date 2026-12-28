@@ -486,6 +486,12 @@ either name continue to work.
 <details>
 <summary>How the brush can update a completed session</summary>
 
+If an iO Sense loses contact during brushing, Oral-B Live tries to reconnect.
+The live timer can keep moving while the brush is silent. **Last session**
+keeps the last confirmed duration until the brush supplies enough evidence
+to correct it. During a gap, pressure becomes unknown after about three
+seconds so a single high reading cannot count for the rest of the session.
+
 A later handle report can add a `session_id` and change `source` to
 `retained_session` without creating another session.
 

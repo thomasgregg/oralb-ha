@@ -277,6 +277,22 @@ Then change mode and run a six-sector routine past 120 seconds. Check Mode,
 Time, Pacer sector and Last session before and after the retained record arrives.
 A short pause and a separate session should preserve their respective counts.
 
+### iO Sense interruptions and docking
+
+Run `python -m pytest -q tests/test_bridge_recovery.py tests/test_bridge_timing.py`.
+
+The simulated transport tests cover states 9 and 10, stale and unrelated
+charging reports, pressure expiry on two handles, an interrupted timer,
+a fresh or replayed reconnect, and one bounded retry of the stored record.
+The 48-to-79 second correction is synthetic. The test runs both sides of
+the pause deadline with and without explicit motor confirmation.
+
+On hardware, compare the handle's final timer with **Last session**. Keep
+the integration debug log from pickup until 45 seconds after docking.
+Check whether the pressure changed to unknown during an actual interruption,
+whether the dock cleared the summary and whether a late correction kept the
+session count and person assignment. Remove addresses before sharing logs.
+
 ### Rapid restart and retained record checks
 
 Run `python -m pytest -q tests/test_iosense_state.py tests/test_session_reconciliation.py`.
@@ -335,7 +351,7 @@ virtual clock and simulated Bluetooth replies.
   at three latencies, including a display tick during the request.
 - Deliver a simulated 25-second handle summary 35.64 seconds after idle
   with a final native reading of 20. Check the 40-second cutoff, five-second
-  gain limit, elapsed time at stop, stale packets, duplicate summaries,
+  fallback limit, elapsed time at stop, stale packets, duplicate summaries,
   intervening runs, retained records and persistence after reload.
 - Resume after 1, 17 or 19.9 seconds with a continuing or reset timer,
   varying reply latency and losing up to one early response. Drop all three
