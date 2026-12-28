@@ -21,8 +21,17 @@ def test_reject_literal_line_breaks():
 
 
 def test_reject_orphan_and_wrong_heading_levels():
-    for body in ['### Validation\n', '# Changes\n', '#### Changes\n', 'No sections']:
+    for body in ['### Validation\n', '# Changes\n', '#### Changes\n']:
         assert notes.validate('v1.0.0', 'Diagnostics', body)
+
+
+def test_plain_release_notes():
+    assert not notes.validate('v1.0.0', 'Shared brushes', 'You can now correct who brushed.\n')
+
+
+def test_reject_empty_release_notes():
+    for body in ['', '  ', '\n\t']:
+        assert notes.validate('v1.0.0', 'Shared brushes', body)
 
 
 def test_ignore_code_headings():

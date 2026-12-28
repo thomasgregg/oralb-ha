@@ -1200,9 +1200,26 @@ record identity prevents duplicate entries and stays out of the action
 response. **Sessions today** counts by local start date. A corrected start
 can move a session across midnight and change that count.
 
+Every row has a random, opaque `session_uid`, including observations without
+a handle record and sessions migrated from earlier releases. Use this ID
+with the same brush in [Assign session](../README.md#assign-a-session-to-a-person).
+The handle's `session_id` and the mutable `started_at` cannot identify a row
+reliably. Resuming a session or matching it to a retained record preserves
+its ID and assignment. Unknown, expired and wrong-brush IDs fail.
+
+For user calls, `oralb_live.assign_session` requires read and control access
+to the selected sensor and **Last session** when registered. Setting a
+person also requires read access to that enabled person entity. Omit
+`person` or send an empty string or `null` to clear. The integration stores
+the entity registry entry ID locally and resolves it for each caller.
+An unassigned, deleted, disabled or unreadable person is omitted from the
+response. All sessions remain in order. Entity renames follow the same
+entry, and a new person reusing a deleted entity name inherits no sessions.
+
 The `session_history` diagnostic sensor reports the unfiltered count.
 Its `updated_at` attribute starts at `null` for a new history and changes
-when the public data changes, including corrections and expiry. A replay
+when the public data changes, including assignments, corrections and expiry.
+Repeating the same assignment leaves the timestamp unchanged. A replay
 or a change to the private identity alone does not trigger a refresh.
 The sensor schedules expiry even while the brush sleeps. Recorder can
 record the count but excludes the timestamp. Removing the brush entry
@@ -1333,6 +1350,8 @@ Each row from `oralb_live.get_sessions` uses its own field names.
 
 | History field | Corresponding value for the same session |
 | --- | --- |
+| `session_uid` | Stable ID for this session on this brush |
+| `person` | Optional current Home Assistant person entity ID, such as `person.alex` |
 | `started_at` | **Last session** state, expressed as an ISO 8601 timestamp in UTC |
 | `duration` | `duration_seconds` |
 | `routine_length` | `target_duration_seconds` |

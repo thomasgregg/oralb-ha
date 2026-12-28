@@ -4,10 +4,10 @@ Every historical release is archived here. Use a sentence-case summary (for exam
 for the GitHub release title and the first `#` heading in its archive file.
 Keep the version in the release tag and archive filename. Use the title
 to describe the change.
-Use `##` for body sections and `###` only for subsections within a section.
-Prefer `## Changes`, followed by relevant validation, compatibility, or testing
-sections. Preserve historical facts, caveats, credits, and links; do not invent
-validation results or rewrite old behavior to describe the current integration.
+Write short, conversational paragraphs. Skip section headings and numbered
+lists. Explain what changes for someone using the integration and keep
+credits, caveats, and useful links. Preserve historical facts in older notes.
+Never invent validation results or describe past releases as if they were current.
 
 Before publishing or editing a release:
 
