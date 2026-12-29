@@ -307,6 +307,10 @@ Follow the pacer on a mouth diagram, track morning and evening streaks
 or see today’s sessions as rings. On supported Oral-B handles, the recap
 can show the same face as the toothbrush.
 
+Sharing a toothbrush handle? Oral-B Live stores individual session assignments,
+allowing [Toothbrush Card](https://github.com/mtheli/toothbrush-card/blob/main/docs/SEVERAL_PEOPLE.md)
+to track brushing history separately for each person.
+
 Thank you, [@mtheli](https://github.com/mtheli), for continually improving
 Toothbrush Card and for all your contributions to Oral-B Live!
 
@@ -690,6 +694,7 @@ iO Sense support and more diagnostics.
 | Live brushing | Time, pressure, timed pacer sector, mode and state when broadcast by the brush | The same card-compatible values through the charger or a direct brush connection |
 | Dashboard cards | Home Assistant cards and [Toothbrush Card](#toothbrush-card) | Includes the [Oral-B Live card](#oral-b-live-card) and also works with Home Assistant cards and [Toothbrush Card](#toothbrush-card) |
 | Completed sessions | Not provided | Last session, duration, sessions today and up to 30 days of [local history](#get-completed-sessions) |
+| Shared toothbrush | No saved assignments | [Assign each session to a Home Assistant person](#assign-a-session-to-a-person) and see separate histories in [Toothbrush Card](#toothbrush-card) |
 | Detailed session result | Not available | Actual duration, mode, target, pressure summary, ending battery and session ID where supported |
 | Battery | Percentage | Percentage plus estimated brushing runtime remaining on the current charge, voltage, signed current and temperature where supported |
 | Additional brush information | Basic toothbrush information | Smiley, brush-head remainder, pacer setup, target duration and additional iO modes |
