@@ -16,6 +16,19 @@ Your normal sync, session assignments and live readings continue as before.
 - Only run the test on a handle you have permission to test. Selecting a slot
   sends a Bluetooth command. Installing the beta does not select anything.
 
+## Slow connections
+
+The manual test allows up to 45 seconds to connect. Once connected, it has
+30 seconds for the entire scan, including the optional earlier sessions.
+Each read or selection still has a three-second limit. A timeout tells you
+which step stopped the test, such as connecting, reading FF22 or selecting
+a particular slot on FF21. An adapter may stop the connection sooner.
+
+Both the latest overall and connectable advertisements must be no more than
+15 seconds old when you start. The brush can then stop advertising. The test
+checks the handle’s identity (FF02) once per connection and reads its state
+(FF04) before each selection. A conflicting advertisement still stops the test.
+
 ## Compare two normal sessions
 
 1. Open **Developer tools → Actions → Oral-B Live: Test protocol 6 session selection**.
@@ -84,8 +97,8 @@ An extended scan requests indices 1 through 5 in order, then reselects 0.
 It stops going deeper on an empty, malformed, zero-ID or repeated record.
 There is no cleanup write after a transport failure or loss of the quiet
 connection. The action never writes a clock, user account, light setting
-or configuration value. It uses the normal connection lock, cooldown and
-timeouts. There is no selector in the background sync path.
+or configuration value. It uses the normal connection lock and cooldown.
+Background sync keeps its 20-second limit and never selects a slot.
 
 For automatic recovery we still need multiple captures with a usable clock,
 including at least one session genuinely missed by Home Assistant. For a

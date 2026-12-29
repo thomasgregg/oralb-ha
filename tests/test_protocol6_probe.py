@@ -6,13 +6,13 @@ import time
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-import voluptuous as vol
 from bleak.exc import BleakError
 from homeassistant.core import Context
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import entity_registry as er
+import voluptuous as vol  # Import after Core installs its validation backend.
 
-from custom_components.oralb_live import async_setup, const, coordinator
+from custom_components.oralb_live import async_setup, const, coordinator, protocol6_probe
 from custom_components.oralb_live.protocol import decode_session_record, parse_session_record
 from custom_components.oralb_live.protocol6_probe import ProbeError, describe, inspect_records
 from tests.test_sensor_restart import _brush, _home
@@ -388,4 +388,144 @@ def test_last_connection_may_be_fresh_while_other_advertisement_is_stale(tmp_pat
         ):
             await brush.async_probe_protocol6(include_older=True)
         connect.assert_not_awaited()
+    asyncio.run(exercise())
+
+
+def test_probe_overrides_connector_timeout_without_touching_normal_clients():
+    async def exercise():
+        with patch.object(coordinator.BleakClientWithServiceCache, "connect") as connect:
+            client = object.__new__(protocol6_probe.ProbeClient)
+            await client.connect(timeout=20, dangerous_use_bleak_cache=True)
+            connect.assert_awaited_once_with(timeout=45, dangerous_use_bleak_cache=True)
+        assert const.SYNC_CONNECTION_TIMEOUT_SECONDS == 20
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("after", ["silent", "expired", "motor", "identity"])
+def test_slow_connection_requires_live_identity_and_idle_state(tmp_path, after):
+    async def exercise():
+        brush = _brush(await _home(tmp_path))
+        client = Client()
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        info = advertisement()
+
+        async def connect(client_class, *args, **kwargs):
+            nonlocal now, info
+            assert client_class is protocol6_probe.ProbeClient
+            assert kwargs["max_attempts"] == 1
+            now += 42
+            info = {
+                "silent": None,
+                "expired": advertisement(age=42),
+                "motor": advertisement(state=3),
+                "identity": advertisement(identity=(6, 49, 50)),
+            }[after]
+            return client
+
+        original_read = client.read_gatt_char
+
+        async def read(uuid):
+            nonlocal now
+            now += 1  # 18 reads take this scan beyond the initial connection deadline.
+            return await original_read(uuid)
+
+        client.read_gatt_char = read
+        with (
+            patch.object(loop, "time", side_effect=lambda: now),
+            patch.object(
+                coordinator.bluetooth, "async_last_service_info", side_effect=lambda *a, **k: info
+            ),
+            patch.object(coordinator.bluetooth, "async_ble_device_from_address"),
+            patch.object(coordinator, "establish_connection", side_effect=connect),
+        ):
+            if after in ("silent", "expired"):
+                result = await brush.async_probe_protocol6(include_older=True)
+                assert result["latest_recheck"] == "revised"
+                assert client.writes == [0, 1, 2, 3, 4, 5, 0]
+                assert brush._sync_window_blocker() is not None
+            else:
+                with pytest.raises(ProbeError, match="Cannot test now"):
+                    await brush.async_probe_protocol6(include_older=True)
+                assert not client.writes
+        assert not client.is_connected and not brush._connect_lock.locked()
+        assert brush._probe_task is None
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("failure", ["connect", "wrapped", "clock", "write", "selected", "scan"])
+def test_probe_timeout_identifies_stage_and_releases_lock(tmp_path, failure):
+    async def exercise():
+        brush = _brush(await _home(tmp_path))
+        client = Client()
+        read = client.read_gatt_char
+        write = client.write_gatt_char
+
+        async def connect(*args, **kwargs):
+            if failure == "connect":
+                await asyncio.Event().wait()
+            if failure == "wrapped":
+                raise BleakError("private address") from TimeoutError
+            return client
+
+        async def slow_read(uuid):
+            if failure == "clock" and uuid == const.CHAR_RTC:
+                raise TimeoutError("private data")
+            if (
+                failure in ("selected", "scan")
+                and uuid == const.CHAR_SESSION_DATA
+                and client.writes == [0, 1]
+            ):
+                if failure == "scan":
+                    await asyncio.Event().wait()
+                raise TimeoutError
+            return await read(uuid)
+
+        async def slow_write(uuid, data, **kwargs):
+            await write(uuid, data, **kwargs)
+            if failure == "write" and data[1] == 1:
+                raise TimeoutError
+
+        client.read_gatt_char = slow_read
+        client.write_gatt_char = slow_write
+        stage = {
+            "connect": "connecting", "wrapped": "connecting", "clock": "reading FF22",
+            "write": "selecting slot 1 on FF21", "selected": "reading FF29 for slot 1",
+            "scan": "reading FF29 for slot 1",
+        }[failure]
+        with (
+            patch.object(coordinator.bluetooth, "async_last_service_info", return_value=advertisement()),
+            patch.object(coordinator.bluetooth, "async_ble_device_from_address"),
+            patch.object(brush, "_async_establish_brush_connection", side_effect=connect) as establish,
+            patch.object(coordinator, "PROBE_CONNECT_SECONDS", 0.1),
+            patch.object(protocol6_probe, "PROBE_SCAN_SECONDS", 0.1),
+            pytest.raises(ProbeError, match=f"Timed out while {stage}") as error,
+        ):
+            await asyncio.wait_for(brush.async_probe_protocol6(include_older=True), timeout=2)
+        assert "private" not in str(error.value)
+        establish.assert_awaited_once()
+        if failure not in ("connect", "wrapped"):
+            assert not client.is_connected
+        assert client.writes == ([] if failure in ("connect", "wrapped", "clock") else [0, 1])
+        assert not brush._connect_lock.locked() and brush._probe_task is None
+    asyncio.run(exercise())
+
+
+def test_expired_scan_cannot_start_a_write_after_idle_check():
+    async def exercise():
+        client = Client()
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+
+        def guard():
+            nonlocal now
+            if client.io and client.io[-1] == const.CHAR_STATE:
+                now += protocol6_probe.PROBE_SCAN_SECONDS
+
+        with (
+            patch.object(loop, "time", side_effect=lambda: now),
+            pytest.raises(ProbeError, match="selecting slot 0 on FF21"),
+        ):
+            await inspect_records(client, guard, include_older=True)
+        assert not client.writes
     asyncio.run(exercise())
