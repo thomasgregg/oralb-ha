@@ -138,6 +138,14 @@ from .protocol import (
     parse_refill_remainder,
     parse_ring_color,
 )
+from .protocol6_probe import (
+    PROBE_CONNECT_SECONDS,
+    PROBE_IDENTITY,
+    ProbeClient,
+    ProbeError,
+    inspect_records,
+    probe_step,
+)
 from .validation import SectorValidator, TimerValidator
 
 _LOGGER = logging.getLogger(__name__)
@@ -378,6 +386,7 @@ class OralBLiveCoordinator:
         self._gap_reset_baseline: int | None = None
         # --- charger-priority sync state ---
         self._sync_task: asyncio.Task | None = None
+        self._probe_task: asyncio.Task | None = None
         self._sync_wakeup: asyncio.TimerHandle | None = None
         self._registering_bluetooth = False
         self._sync_started_at: float | None = None
@@ -485,6 +494,10 @@ class OralBLiveCoordinator:
         self._stopping = True
         self._cancel_menu_timer()
         sync_task = self._sync_task
+        probe_task = self._probe_task
+        if probe_task and not probe_task.done():
+            probe_task.cancel()
+            await asyncio.gather(probe_task, return_exceptions=True)
         if self._sync_wakeup:
             self._sync_wakeup.cancel()
             self._sync_wakeup = None
@@ -1039,10 +1052,11 @@ class OralBLiveCoordinator:
         *,
         disconnected_callback: Any = None,
         max_attempts: int,
+        client_class: type[BleakClientWithServiceCache] = BleakClientWithServiceCache,
     ) -> BleakClientWithServiceCache:
         """Connect and perform one uncached rediscovery for a stale GATT table."""
         client = await establish_connection(
-            BleakClientWithServiceCache,
+            client_class,
             ble_device,
             self.name,
             disconnected_callback=disconnected_callback,
@@ -1068,7 +1082,7 @@ class OralBLiveCoordinator:
             await self._async_close_brief_client(client)
             client = None
             client = await establish_connection(
-                BleakClientWithServiceCache,
+                client_class,
                 ble_device,
                 self.name,
                 disconnected_callback=disconnected_callback,
@@ -1846,17 +1860,25 @@ class OralBLiveCoordinator:
             and not (self.charger and self.charger.address)
         )
 
-    def _sync_window_blocker(self) -> str | None:
+    def _sync_window_blocker(
+        self, *, probe: bool = False, connected: bool = False
+    ) -> str | None:
         if self._stopping or self.mode == CONNECTION_MODE_LIVE:
             return "brief sync is inactive"
         if self.charger and self.charger.address:
             return "iO Sense owns brush sync"
+        # A connected handle may stop advertising. Still reject conflicting
+        # packets and rely on FF02 and FF04 before selecting any record.
+        allow_silence = probe and connected
+        max_age = float("inf") if allow_silence else SYNC_ADVERTISEMENT_MAX_AGE_SECONDS
         for connectable in (False, True):
             info = bluetooth.async_last_service_info(
                 self.hass, self.address, connectable=connectable
             )
             history = "connectable" if connectable else "overall"
             if info is None:
+                if allow_silence:
+                    continue
                 return f"no {history} advertisement"
             if (
                 self._sync_started_at is not None
@@ -1866,13 +1888,73 @@ class OralBLiveCoordinator:
                 return f"{history} advertisement is from before setup"
             age = time.monotonic() - info.time
             payload = info.manufacturer_data.get(ORALB_MANUFACTURER_ID)
-            if not 0 <= age <= SYNC_ADVERTISEMENT_MAX_AGE_SECONDS:
+            if not 0 <= age <= max_age:
                 return f"{history} advertisement age is {age:.1f}s"
             if not payload or len(payload) < 11:
                 return f"{history} advertisement lacks brush data"
+            if probe and (
+                payload[ADV_IDX_MODEL], payload[ADV_IDX_PROTOCOL], payload[ADV_IDX_FIRMWARE]
+            ) != PROBE_IDENTITY:
+                return "requires model 50, protocol 6, firmware 107"
             if payload[ADV_IDX_STATE] not in SYNC_STATES:
                 return f"{history} advertisement has brush state {payload[ADV_IDX_STATE]}"
         return None
+
+    async def async_probe_protocol6(self, *, include_older: bool) -> dict[str, Any]:
+        """Run an explicit diagnostic now or fail. Never queue a future write."""
+        if self._probe_task is not None or self._connect_lock.locked() or (
+            self._sync_task and not self._sync_task.done()
+        ):
+            raise ProbeError("Brush is busy. Wait for the current sync to finish.")
+        if self.mode != CONNECTION_MODE_CHARGER:
+            raise ProbeError("Select Charger/app compatible mode first.")
+        generation = self._session_generation
+        association = self._charger_association_generation
+
+        def guard(*, connected: bool = True) -> None:
+            if blocker := self._sync_window_blocker(probe=True, connected=connected):
+                raise ProbeError(f"Cannot test now: {blocker}")
+            if (
+                not self._owns_brief_sync(association)
+                or self._session_generation != generation
+                or self._session_active or self._pending_session is not None
+                or time.monotonic() < self._session_record_not_before
+            ):
+                raise ProbeError("Wait for the handle and session to settle.")
+
+        async def run() -> dict[str, Any]:
+            if self._connect_lock.locked() or (self._sync_task and not self._sync_task.done()):
+                raise ProbeError("Brush is busy. Wait for the current sync to finish.")
+            async with self._connect_lock:
+                guard(connected=False)
+                if time.monotonic() - self._last_sync_attempt < SYNC_MIN_INTERVAL_SECONDS:
+                    raise ProbeError("Wait at least 60 seconds after the last connection attempt.")
+                device = bluetooth.async_ble_device_from_address(
+                    self.hass, self.address, connectable=True
+                )
+                if device is None:
+                    raise ProbeError("No connectable brush found.")
+                self._last_sync_attempt = time.monotonic()
+                client = None
+                try:
+                    async with probe_step("connecting to the brush", PROBE_CONNECT_SECONDS):
+                        client = await self._async_establish_brush_connection(
+                            device, max_attempts=1, client_class=ProbeClient
+                        )
+                    return await inspect_records(client, guard, include_older=include_older)
+                finally:
+                    if client is not None:
+                        await self._async_close_brief_client(client)
+
+        self._probe_task = self.hass.async_create_task(
+            run(), "oralb_live_protocol6_probe", eager_start=False
+        )
+        try:
+            return await self._probe_task
+        except (BleakError, TimeoutError, OSError, RuntimeError) as err:
+            raise ProbeError("Bluetooth test interrupted. No records were imported.") from err
+        finally:
+            self._probe_task = None
 
     async def _async_sync_sequence(self) -> None:
         """Sync every session generation, including back-to-back sessions."""

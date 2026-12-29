@@ -4,7 +4,9 @@ This document records the protocol evidence used by Oral-B Live. Runtime
 operation is entirely local: Home Assistant does not require an Oral-B
 account, cloud token, GraphQL request or internet connection.
 
-The implementation performs only read-only data operations. Charger read
+Normal operation reads data. The [protocol 6 test](protocol-6-test.md)
+adds an explicit admin action that writes a record selector to the handle.
+Charger read
 requests require GATT command writes, but it does not change charger display,
 lighting, Wi-Fi, update or brush configuration.
 
@@ -206,7 +208,7 @@ The configuration service is:
 
 | Characteristic | Access | Content |
 | --- | --- | --- |
-| `FF21` | read, write, notify | Brush control/configuration channel; not written by Oral-B Live |
+| `FF21` | read, write, notify | Control channel. Only the explicit protocol 6 test writes a record selector |
 | `FF22` | read, write | Brush real-time clock |
 | `FF25` | read, write | Available brushing modes |
 | `FF26` | read, write | Per-sector pacer times |
@@ -359,7 +361,7 @@ int8 motion_x, int8 motion_y, int8 motion_z
 Reconstructed status values are `F0` invalid session, `01` first package,
 `02` packages pending and `08` last package. These writable stream-control
 details are retained for research only. The shipped integration does not start
-the dashboard stream or write `FF21`.
+the dashboard stream. The protocol 6 test uses a separate command on `FF21`.
 
 The vendor app feeds 26-sample windows into its Comino GRU3/GRU6 classifier
 and maps each result to one of 20 detailed labels, including upper/lower,
@@ -1073,10 +1075,15 @@ The verified protocol-7/8 payload is 21 bytes, little-endian:
 The decoder registry assigns this layout to protocols 7 and 8 and retains the
 integration's prior protocol-9 compatibility. Protocol-6 captures include 20- and
 21-byte payloads. The same 21-byte payload has been read after different sessions,
-so field decoding remains disabled pending correlated captures. Unregistered
+so automatic decoding stays disabled. Unregistered
 protocol versions keep the locally reconstructed session.
 
 ### Protocol-6 captures
+
+The [one-shot test](protocol-6-test.md) compares a baseline read with selected
+records from model 50, firmware 107. Only its response uses the 21-byte
+decoder. No selected bytes enter normal reconciliation. Direct reads on
+other hardware and charger passthrough remain unchanged.
 
 For protocol 6, direct-sync debug lines show
 raw `FF29` and `FF22` with read timestamps, same-connection `FF05` when available,
@@ -1411,7 +1418,8 @@ as they become available. The charger and handle have separate devices.
 | `protocol.py` | pure toothbrush payload decoders including exact `FF29` and zero-based `FF09` pacer sectors |
 | `coordinator.py` | source selection, live state, timer/pacer extrapolation, sampled pressure tracking and retained-session reconciliation |
 | `history.py` | per-brush summaries, matching by identity, retention and change notifications |
-| `services.py` | read-only session queries, date filters, entity checks and permissions |
+| `services.py` | history queries, assignments, permission checks and the explicit protocol 6 action |
+| `protocol6_probe.py` | bounded slot selection and diagnostic results for the tested handle |
 | `tests/test_session_history.py` | history correction, reload, service responses, date boundaries and sensor expiry |
 | `sensor.py` | push updates, restored readings and separate brush and matched charger devices |
 | `tests/test_iosense_state.py` | provisional menus, docking, rapid restarts and unknown charger status |

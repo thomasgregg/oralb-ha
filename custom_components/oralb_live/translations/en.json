@@ -38,6 +38,24 @@
     }
   },
   "services": {
+    "probe_protocol6": {
+      "name": "Test protocol 6 session selection",
+      "description": "Admin test for model 50, firmware 107. Close the Oral-B app and leave the brush idle. Returns diagnostics without importing sessions.",
+      "fields": {
+        "entity_id": {
+          "name": "Brush sensor",
+          "description": "Choose a sensor on the handle in Charger/app compatible mode."
+        },
+        "confirm_selection": {
+          "name": "Allow session selection for this test",
+          "description": "Send the FF21 command to select the latest stored session on the brush and read it once."
+        },
+        "include_older": {
+          "name": "Check up to five earlier sessions",
+          "description": "Send additional selection commands and recheck the latest session at the end. An interrupted scan may leave an older slot selected."
+        }
+      }
+    },
     "assign_session": {
       "name": "Assign session",
       "description": "Assign a completed brushing session to a person or clear its assignment.",

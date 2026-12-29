@@ -1,3 +1,22 @@
+probe_protocol6:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          filter:
+            - integration: oralb_live
+              domain: sensor
+    confirm_selection:
+      required: true
+      default: false
+      selector:
+        boolean:
+    include_older:
+      default: false
+      selector:
+        boolean:
+
 get_sessions:
   fields:
     entity_id:
