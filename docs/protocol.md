@@ -1095,6 +1095,21 @@ integration's prior protocol-9 compatibility. Protocol-6 captures include 20- an
 so automatic decoding stays disabled. Unregistered
 protocol versions keep the locally reconstructed session.
 
+### Brush capabilities
+
+`BrushIdentity` resolves protocol defaults and exact model, protocol and
+firmware overrides in `protocol.py`. The decoder, battery runtime semantics,
+diagnostic capture policy, manual selector and silent-link battery check
+are independent. Unknown protocols get no retained decoder or selection.
+A new firmware revision inherits only its protocol defaults. Both direct
+and iO Sense recovery consult the same decoder. Direct-only exceptions
+never authorize charger writes or extend the charger's idle window.
+
+Service discovery, connection ownership, current state and administrator
+confirmation remain runtime checks. Both advertisements and the connected
+FF02 must agree on the exact identity for a selection. The presence of a
+writable characteristic alone does not establish support.
+
 ### Protocol-6 captures
 
 The [one-shot test](protocol-6-test.md) compares a baseline read with selected
@@ -1104,8 +1119,19 @@ other hardware and charger passthrough remain unchanged.
 
 For protocol 6, direct-sync debug lines show
 raw `FF29` and `FF22` with read timestamps, same-connection `FF05` when available,
-and the last locally reconstructed session. An incomplete record/clock pair
-remains eligible for a bounded retry. Fresh `FF05` is applied independently.
+and the last locally reconstructed session. Fresh `FF05` is applied independently.
+By default, an incomplete record/clock pair remains eligible for a bounded retry.
+On model 50, protocol 6, firmware 107, an unselected slot can stay stale.
+A successful direct battery refresh after settlement ends that generation's
+diagnostic retries, even for an unset clock or an empty record. A failed
+connection or battery read can still retry. The early battery refresh while
+a stop is pending does not replace the settled follow-up.
+
+If both advertisement histories were fresh at connection start and this
+handle goes quiet, the coordinator can verify FF02 and idle FF04 and read
+only FF05 within nine seconds, three seconds per operation. A conflicting
+packet, loss of ownership, new stop or motor start invalidates the read.
+The ordinary 20-second deadline still applies to establishing the connection.
 Attempts still require recent, connectable observations in idle, charging or
 one of the two summary states. `selection_menu` can be used while brushing and
 therefore does not authorize a quiet read.
@@ -1451,7 +1477,7 @@ as they become available. The charger and handle have separate devices.
 | `polling.py` | startup, reconnect and steady live read order |
 | `validation.py` | independent timer and sector checks for each bridge stream |
 | `tests/test_bridge_timing.py` | proxy latency, read budgets, dropped replies, docking and pause boundaries |
-| `protocol.py` | pure toothbrush payload decoders including exact `FF29` and zero-based `FF09` pacer sectors |
+| `protocol.py` | brush capabilities and pure payload decoders including exact `FF29` and zero-based `FF09` pacer sectors |
 | `coordinator.py` | source selection, live state, timer/pacer extrapolation, sampled pressure tracking and retained-session reconciliation |
 | `history.py` | per-brush summaries, matching by identity, retention and change notifications |
 | `services.py` | history queries, assignments, permission checks and the explicit protocol 6 action |

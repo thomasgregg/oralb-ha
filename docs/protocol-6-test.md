@@ -2,7 +2,9 @@
 
 This beta checks whether choosing a record on the handle returns the brushing
 session you expect. It never imports the response into Home Assistant.
-Your normal sync, session assignments and live readings continue as before.
+The test reports what it found without changing sensors, counts or assignments.
+On this handle, normal sync now stops retrying an unusable record once a
+post-session battery read succeeds after the brush has settled.
 
 ## Before you start
 
@@ -15,6 +17,11 @@ Your normal sync, session assignments and live readings continue as before.
   attempt. If the brush falls asleep, lift it briefly and dock it again.
 - Only run the test on a handle you have permission to test. Selecting a slot
   sends a Bluetooth command. Installing the beta does not select anything.
+
+If the mode menu appears (state 8), put the brush back on its charger.
+The menu can also appear during brushing. Wait until it reports charging.
+If the brush is busy, let normal sync finish and allow another minute. Avoid
+reloading the entry because a reload loses the in-memory comparison.
 
 ## Slow connections
 
@@ -59,6 +66,23 @@ data:
 
 </details>
 
+## Reading the comparison
+
+| Field | What to check |
+| --- | --- |
+| `baseline_session_id` | ID before selection, if the default record could be parsed. It may belong to a previous session. |
+| `records[0].session_id` and `duration` | The selected slot and duration in seconds. Compare with the handle. |
+| `timer_status` and `timer_seconds` | Optional FF08 timer sampled after the scan. A zero may mean the timer already cleared. An absent, invalid or failed read leaves the duration out. |
+| `local_duration` | Last local broadcast observation from this session generation. Omitted if the integration cannot identify that observation, including after reload. |
+| `selected_minus_local_seconds` and `mode_matches_local` | Difference in seconds and whether the known modes agree. Similar values alone cannot establish that two records belong together. |
+| `high_pressure_seconds`, `low_pressure_seconds` and `pressure_exceeds_duration` | Experimental values in each selected record. The flag checks the sum against duration. These values never update pressure sensors. |
+
+For a useful comparison, try **latest only** about two minutes after brushing,
+then repeat once after another minute without brushing again. Does the timer
+remain available? Does the selected duration change under the same ID?
+If you normally pause and resume, note that when reporting pressure totals.
+There is no need to change your routine, reset the clock or disconnect Home Assistant.
+
 ## What to report in [issue #38](https://github.com/thomasgregg/oralb-ha/issues/38)
 
 Please share only the fields you are comfortable posting. No debug logs,
@@ -66,6 +90,8 @@ addresses, person names, raw records or brushing times are needed.
 
 - Did the selected duration, mode and battery match the handle? Did the
   session ID change after the next brushing?
+- Did the action work without reloading? Include `timer_status`, the available
+  durations and the difference. Note whether the pressure sum exceeded duration.
 - What were `baseline`, `selection_changed_bytes`, `clock` and
   `clock_consistent`? A candidate has the expected shape. A matching baseline
   alone does not establish that it is recent.
@@ -98,7 +124,9 @@ It stops going deeper on an empty, malformed, zero-ID or repeated record.
 There is no cleanup write after a transport failure or loss of the quiet
 connection. The action never writes a clock, user account, light setting
 or configuration value. It uses the normal connection lock and cooldown.
-Background sync keeps its 20-second limit and never selects a slot.
+Background sync never selects a slot. The connection deadline remains 20
+seconds. If this handle stops advertising while connecting, only an identity
+check, idle-state check and battery read get a separate nine-second budget.
 
 For automatic recovery we still need multiple captures with a usable clock,
 including at least one session genuinely missed by Home Assistant. For a

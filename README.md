@@ -825,7 +825,11 @@ can still update while recovery is pending.
 For model 50 with protocol 6 and firmware 107, this beta includes an
 [optional session selection test](docs/protocol-6-test.md). An administrator
 can explicitly send a record selection command to the handle and compare the
-result with the default read. Normal sync stays unchanged.
+result with the default read, the handle timer and the local duration when
+available. No sessions are imported. On this firmware, a successful battery
+refresh after the session settles ends retries for an unusable stored record.
+If the handle stops advertising while connecting, Oral-B Live can still read
+the battery after verifying its identity and idle state.
 
 For a protocol-6 report, collect an `FF29`/`FF22` baseline before
 brushing and another pair after one known session. Use a quiet connection window

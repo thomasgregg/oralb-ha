@@ -45,6 +45,7 @@ def test_selected_layout_does_not_enable_ordinary_protocol6_reads(capture):
         "mode": mode, "target": target, "sectors": sectors,
         "battery_end": battery, "on_events": events,
         "clock_consistent": False, "pressure_exceeds_duration": True,
+        "high_pressure_seconds": high, "low_pressure_seconds": low,
     }
 
 
@@ -75,6 +76,7 @@ class Client:
         self.values = {
             const.CHAR_MODEL_ID: bytes((50, 6, 107)),
             const.CHAR_STATE: bytes((4, 0)),
+            const.CHAR_BRUSH_TIME: bytes((0, 0)),
             const.CHAR_RTC: bytes(4),
             const.CHAR_STATUS_BLOB: bytes((37, 0)),
         }
@@ -528,4 +530,102 @@ def test_expired_scan_cannot_start_a_write_after_idle_check():
         ):
             await inspect_records(client, guard, include_older=True)
         assert not client.writes
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("timer", "status", "seconds"), [
+    (b"", "invalid", None), (b"\x01", "invalid", None), (bytes(3), "invalid", None),
+    (bytes((1, 60)), "invalid", None), (bytes((120, 1)), "invalid", None),
+    (bytes(2), "zero", 0), (bytes((2, 9)), "present", 129),
+    (None, "unavailable", None), (BleakError("private"), "read_failed", None),
+    (TimeoutError("private"), "read_failed", None),
+])
+def test_optional_timer_after_reselection(timer, status, seconds):
+    client = Client()
+    if timer is None:
+        client.properties[const.CHAR_BRUSH_TIME] = []
+    read = client.read_gatt_char
+
+    async def timer_read(uuid):
+        if uuid != const.CHAR_BRUSH_TIME:
+            return await read(uuid)
+        assert client.writes == [0, 1, 2, 3, 4, 5, 0]
+        if isinstance(timer, Exception):
+            raise timer
+        return timer
+
+    client.read_gatt_char = timer_read
+    report = asyncio.run(inspect_records(client, lambda: None, include_older=True))
+    assert report["latest_recheck"] == "revised"
+    assert report["timer_status"] == status and report.get("timer_seconds") == seconds
+    assert "private" not in str(report)
+    assert report["baseline_session_id"] is None
+
+
+@pytest.mark.parametrize("interrupt", ["cancel", "disconnect"])
+def test_optional_timer_never_hides_lost_connection(interrupt):
+    client = Client()
+    read = client.read_gatt_char
+
+    async def timer_read(uuid):
+        if uuid == const.CHAR_BRUSH_TIME:
+            if interrupt == "cancel":
+                raise asyncio.CancelledError
+            client.is_connected = False
+            raise BleakError("disconnected")
+        return await read(uuid)
+
+    client.read_gatt_char = timer_read
+    with pytest.raises(asyncio.CancelledError if interrupt == "cancel" else ProbeError):
+        asyncio.run(inspect_records(client, lambda: None, include_older=False))
+    assert client.writes == [0]
+
+
+@pytest.mark.parametrize(("low", "exceeds"), [(259, False), (260, False), (261, True)])
+def test_pressure_shares_one_duration_budget(low, exceeds):
+    raw = bytearray(RAW[0])  # 46 seconds, including 20 seconds of high pressure
+    raw[10:12] = (200).to_bytes(2, "little")
+    raw[12:14] = low.to_bytes(2, "little")
+    assert describe(bytes(raw), 0)["pressure_exceeds_duration"] is exceeds
+
+
+@pytest.mark.parametrize("case", ["match", "changed", "different", "menu", "missing_local"])
+def test_identity_must_remain_exact_if_another_firmware_is_supported(tmp_path, case):
+    from custom_components.oralb_live import protocol
+
+    async def exercise():
+        brush = _brush(await _home(tmp_path))
+        client = Client()
+        connected = False
+        future = protocol.BrushIdentity(50, 6, 108)
+        client.values[const.CHAR_MODEL_ID] = bytes(future)
+
+        def latest(*args, **kwargs):
+            if case == "different" or (case == "changed" and connected):
+                return advertisement()
+            return advertisement(identity=(6, 50, 108), state=8 if case == "menu" else 4)
+
+        async def connect(*args, **kwargs):
+            nonlocal connected
+            connected = True
+            return client
+
+        features = protocol.BrushIdentity(50, 6, 107).features
+        with (
+            patch.dict(protocol._BY_IDENTITY, {future: features}),
+            patch.object(coordinator.bluetooth, "async_last_service_info", side_effect=latest),
+            patch.object(coordinator.bluetooth, "async_ble_device_from_address"),
+            patch.object(brush, "_async_establish_brush_connection", side_effect=connect),
+        ):
+            if case in ("match", "missing_local"):
+                if case == "missing_local":
+                    brush.data["last_session_duration"] = 46  # Restored data has no local witness.
+                report = await brush.async_probe_protocol6(include_older=False)
+                assert "local_duration" not in report and client.writes == [0]
+            else:
+                with pytest.raises(ProbeError) as error:
+                    await brush.async_probe_protocol6(include_older=False)
+                assert not client.writes
+                if case == "menu":
+                    assert "charger" in str(error.value) and not connected
     asyncio.run(exercise())

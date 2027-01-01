@@ -57,7 +57,7 @@ from .const import (
 )
 from .coordinator import OralBLiveCoordinator
 from .history import RETENTION
-from .protocol import oscillation_angle_degrees
+from .protocol import oscillation_angle_degrees, zero_runtime_unavailable
 
 
 MODE_ATTRIBUTES = ("mode_raw", "available_modes", "available_modes_raw")
@@ -681,7 +681,7 @@ class OralBLiveSensor(RestoreSensor):
         key = self.entity_description.key
         if key == "battery_time_remaining":
             return key in self.coordinator.observed_fields or (
-                data["protocol_version"] == 6 and value == 0
+                value == 0 and zero_runtime_unavailable(data["protocol_version"])
             )
         if key == "mode":
             return key in self.coordinator.observed_fields

@@ -133,13 +133,15 @@ def _service_info(
     face: int = 0,
     sector: int = 1,
     protocol: int = 7,
+    model: int = 0x31,
+    firmware: int = 36,
     mode: int = 0,
     connectable: bool = True,
 ) -> BluetoothServiceInfoBleak:
     # The wire timer is minutes/seconds, not a big-endian integer. Use a
     # multi-minute session so a mistaken fixture encoding cannot go unnoticed.
     payload = bytes(
-        [protocol, 0x31, 36, state, 0x72, seconds // 60, seconds % 60,
+        [protocol, model, firmware, state, 0x72, seconds // 60, seconds % 60,
          mode, sector | (face << 3), 0, 4]
     )
     manufacturer_data = {const.ORALB_MANUFACTURER_ID: payload}

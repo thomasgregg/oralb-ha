@@ -124,7 +124,7 @@ from .const import (
 )
 from .history import SessionHistory, record_key
 from .protocol import (
-    SESSION_RECORD_DECODERS,
+    BrushIdentity,
     advance_pacer_progress,
     advance_session_timer_evidence,
     decode_advertisement_pressure,
@@ -140,10 +140,11 @@ from .protocol import (
     parse_pressure_sample,
     parse_refill_remainder,
     parse_ring_color,
+    pressure_exceeds_duration,
+    zero_runtime_unavailable,
 )
 from .protocol6_probe import (
     PROBE_CONNECT_SECONDS,
-    PROBE_IDENTITY,
     ProbeClient,
     ProbeError,
     inspect_records,
@@ -167,6 +168,12 @@ def session_store(hass: HomeAssistant, address: str) -> Store:
     """Use the existing per-handle store across upgrades."""
     slug = address.replace(":", "").replace("-", "_").lower()
     return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{slug}", private=True)
+
+
+def _advertised_identity(payload: bytes) -> BrushIdentity:
+    return BrushIdentity(
+        payload[ADV_IDX_MODEL], payload[ADV_IDX_PROTOCOL], payload[ADV_IDX_FIRMWARE]
+    )
 
 
 def _decode_time(hi: int, lo: int) -> int:
@@ -602,11 +609,7 @@ class OralBLiveCoordinator:
             return
         self._advertisement_available = True
         self.data["rssi"] = service_info.rssi
-        self._apply_device_identity(
-            payload[ADV_IDX_MODEL],
-            payload[ADV_IDX_PROTOCOL],
-            payload[ADV_IDX_FIRMWARE],
-        )
+        self._apply_device_identity(*_advertised_identity(payload))
         if self._dock_sample is not None and sample < self._dock_sample:
             self._push()
             return
@@ -1652,6 +1655,12 @@ class OralBLiveCoordinator:
             )
         self._push()
 
+    @property
+    def _brush_identity(self) -> BrushIdentity:
+        return BrushIdentity(
+            self.data["model_id"], self.data["protocol_version"], self.data["firmware_revision"]
+        )
+
     def needs_charger_record_retry(self) -> bool:
         """Check the pending stop without publishing or consuming the cached pair."""
         pending = self._pending_session
@@ -1665,8 +1674,9 @@ class OralBLiveCoordinator:
             or pending.face_generation != self._session_face_generation
         ):
             return False
-        protocol = self.data.get("protocol_version")
-        return protocol in SESSION_RECORD_DECODERS and not self._matches_pending_record(
+        if self._brush_identity.features.decoder is None:
+            return False
+        return not self._matches_pending_record(
             self._charger_session_record,
             self._charger_session_rtc,
             self._charger_session_rtc_sampled_at,
@@ -2049,7 +2059,7 @@ class OralBLiveCoordinator:
         )
 
     def _sync_window_blocker(
-        self, *, probe: bool = False, connected: bool = False
+        self, *, expected: BrushIdentity | None = None, connected: bool = False
     ) -> str | None:
         if self._stopping or self.mode == CONNECTION_MODE_LIVE:
             return "brief sync is inactive"
@@ -2057,7 +2067,7 @@ class OralBLiveCoordinator:
             return "iO Sense owns brush sync"
         # A connected handle may stop advertising. Still reject conflicting
         # packets and rely on FF02 and FF04 before selecting any record.
-        allow_silence = probe and connected
+        allow_silence = expected is not None and connected
         max_age = float("inf") if allow_silence else SYNC_ADVERTISEMENT_MAX_AGE_SECONDS
         for connectable in (False, True):
             info = bluetooth.async_last_service_info(
@@ -2080,10 +2090,10 @@ class OralBLiveCoordinator:
                 return f"{history} advertisement age is {age:.1f}s"
             if not payload or len(payload) < 11:
                 return f"{history} advertisement lacks brush data"
-            if probe and (
-                payload[ADV_IDX_MODEL], payload[ADV_IDX_PROTOCOL], payload[ADV_IDX_FIRMWARE]
-            ) != PROBE_IDENTITY:
-                return "requires model 50, protocol 6, firmware 107"
+            if expected is not None and _advertised_identity(payload) != expected:
+                return "conflicting brush identity"
+            if expected is not None and payload[ADV_IDX_STATE] == 8:
+                return "the mode menu is open (state 8). Put the handle on its regular charger."
             if payload[ADV_IDX_STATE] not in SYNC_STATES:
                 return f"{history} advertisement has brush state {payload[ADV_IDX_STATE]}"
         return None
@@ -2099,8 +2109,16 @@ class OralBLiveCoordinator:
         generation = self._session_generation
         association = self._charger_association_generation
 
+        info = bluetooth.async_last_service_info(self.hass, self.address, connectable=True)
+        payload = info.manufacturer_data.get(ORALB_MANUFACTURER_ID) if info else None
+        if not payload or len(payload) < 11:
+            raise ProbeError("Wake the handle and place it on its regular charger.")
+        expected = _advertised_identity(payload)
+        if not expected.features.manual_selection:
+            raise ProbeError("Session selection is unavailable on this model or firmware.")
+
         def guard(*, connected: bool = True) -> None:
-            if blocker := self._sync_window_blocker(probe=True, connected=connected):
+            if blocker := self._sync_window_blocker(expected=expected, connected=connected):
                 raise ProbeError(f"Cannot test now: {blocker}")
             if (
                 not self._owns_brief_sync(association)
@@ -2129,7 +2147,32 @@ class OralBLiveCoordinator:
                         client = await self._async_establish_brush_connection(
                             device, max_attempts=1, client_class=ProbeClient
                         )
-                    return await inspect_records(client, guard, include_older=include_older)
+                    report = await inspect_records(
+                        client, guard, include_older=include_older, expected=expected,
+                    )
+                    guard()
+                    # Compare only the local observation still owned by this generation.
+                    # Never create a date or a candidate identity from duration alone.
+                    recent = self._recent_finalized_session
+                    if (
+                        recent is not None
+                        and recent.logical_generation == generation
+                        and recent.face_generation == self._session_face_generation
+                        and recent.source == DATA_SOURCE_ADVERTISEMENT
+                        and recent.start == self.data["last_session_start"]
+                        and recent.duration == self.data["last_session_duration"]
+                    ):
+                        report["local_duration"] = recent.duration
+                        latest = report["records"][0]
+                        if latest["status"] == "candidate":
+                            report["selected_minus_local_seconds"] = (
+                                latest["duration"] - recent.duration
+                            )
+                            if recent.mode not in (None, "off", "settings"):
+                                report["mode_matches_local"] = (
+                                    MODES.get(latest["mode"]) == recent.mode
+                                )
+                    return report
                 finally:
                     if client is not None:
                         await self._async_close_brief_client(client)
@@ -2313,6 +2356,33 @@ class OralBLiveCoordinator:
             )
             return
 
+    async def _async_silent_battery(
+        self, client: BleakClientWithServiceCache, expected: BrushIdentity,
+        association: int, generation: int, revision: int,
+    ) -> bytes | bytearray | None:
+        """Only recover FF05 on a previously authorized link that went quiet."""
+        def current() -> bool:
+            return (
+                client.is_connected
+                and self._owns_brief_sync(association)
+                and self._session_generation == generation
+                and self._maintenance_revision == revision
+                and not self._session_active
+                and self._brush_identity == expected
+                and self._sync_window_blocker(expected=expected, connected=True) is None
+            )
+
+        if not current():
+            return None
+        identity = await self._async_sync_read(client, CHAR_MODEL_ID, "verify identity")
+        if not current() or not identity or len(identity) != 3 or BrushIdentity(*identity) != expected:
+            return None
+        state = await self._async_sync_read(client, CHAR_STATE, "verify quiet state")
+        if not current() or not state or state[0] not in SYNC_STATES:
+            return None
+        status = await self._async_sync_read(client, CHAR_STATUS_BLOB, "status")
+        return status if current() else None
+
     async def _async_sync_once(self) -> _SyncOutcome:
         """Publish current battery first, then recover a settled retained record."""
         record = rtc = status = refill = None
@@ -2323,8 +2393,10 @@ class OralBLiveCoordinator:
         target_generation = self._session_generation
         result = "missing"
         async with self._connect_lock:
-            # Both the slot and advertisement may change while acquiring the lock.
-            blocker = self._sync_window_blocker()
+            # Bind any silent-link exception to both fresh advertisements before connecting.
+            identity = self._brush_identity
+            verify = identity.features.verify_silent_battery
+            blocker = self._sync_window_blocker(expected=identity if verify else None)
             if blocker is not None:
                 _LOGGER.debug("%s: brief sync deferred: %s", self.name, blocker)
                 return _SyncOutcome("deferred")
@@ -2340,18 +2412,38 @@ class OralBLiveCoordinator:
             association = self._charger_association_generation
             client = None
             stage = "connection and service discovery"
+            revision = self._maintenance_revision
             try:
                 async with asyncio.timeout(SYNC_CONNECTION_TIMEOUT_SECONDS):
                     client = await self._async_establish_brush_connection(
                         ble_device,
                         max_attempts=2,
                     )
+                elapsed = time.monotonic() - self._last_sync_attempt
+                if elapsed >= SYNC_CONNECTION_TIMEOUT_SECONDS:
+                    raise TimeoutError
+                remaining = SYNC_CONNECTION_TIMEOUT_SECONDS - elapsed
+                silent = verify and not self._fresh_sync_window()
+                if verify and (
+                    self._brush_identity != identity
+                    or self._sync_window_blocker(expected=identity, connected=True)
+                    or not self._owns_brief_sync(association)
+                    or self._session_generation != target_generation
+                    or revision != self._maintenance_revision
+                ):
+                    return _SyncOutcome("deferred")
+                # Only a verified silent link gets a separate budget for FF02/04/05.
+                budget = 3 * SYNC_READ_TIMEOUT_SECONDS if silent else remaining
+                async with asyncio.timeout(budget):
                     maintenance_revision = self._maintenance_revision
                     battery_versions = self._battery_field_versions.copy()
                     stage = "FF05 battery"
-                    status = await self._async_quiet_read(
-                        client, CHAR_STATUS_BLOB, "status"
-                    )
+                    if silent:
+                        status = await self._async_silent_battery(
+                            client, identity, association, target_generation, revision
+                        )
+                    else:
+                        status = await self._async_quiet_read(client, CHAR_STATUS_BLOB, "status")
                     if not self._owns_brief_sync(association):
                         return _SyncOutcome("deferred")
                     battery_refreshed = self._apply_battery_status(
@@ -2368,9 +2460,8 @@ class OralBLiveCoordinator:
                     )
                     # FF0A is transient: read/apply it before FF29 settlement
                     # and before other optional reads can consume its window.
-                    if (
-                        self._pending_session_face_generation is not None
-                        or not settling
+                    if not silent and (
+                        self._pending_session_face_generation is not None or not settling
                     ):
                         stage = "FF0A display face"
                         face_read = await self._async_quiet_display_face(client)
@@ -2382,7 +2473,7 @@ class OralBLiveCoordinator:
                         or time.monotonic() < self._session_record_not_before
                     ):
                         result = "settling"
-                    else:
+                    elif not silent:
                         stage = "FF29 retained session"
                         record = await self._async_quiet_read(
                             client, CHAR_SESSION_DATA, "session record"
@@ -2442,6 +2533,17 @@ class OralBLiveCoordinator:
                     battery_sample=status,
                     charger_association=association,
                 )
+        # A diagnostic-only capture cannot refine the session. Keep retries for
+        # transport/status failure, an unsettled stop, or a changed owner.
+        if (
+            result == "missing" and identity.features.capture == "once"
+            and battery_refreshed and self._brush_identity == identity
+            and target_generation == self._session_generation
+            and revision == self._maintenance_revision
+            and not self._session_active and self._pending_session is None
+            and time.monotonic() >= self._session_record_not_before
+        ):
+            result = "unsupported"
         any_value_read = face_read or any(
             value is not None
             for value in (
@@ -2716,7 +2818,7 @@ class OralBLiveCoordinator:
             firmware_revision=self.data.get("firmware_revision"),
         )
         if decoded.status != "decoded":
-            if self.data.get("protocol_version") == 6:
+            if self._brush_identity.features.capture != "off":
                 previous = self._last_protocol6_session_record
                 # Known protocol-6 captures are at least 20 bytes. Keep
                 # shorter samples visible for research but retry an incomplete
@@ -2759,10 +2861,7 @@ class OralBLiveCoordinator:
         parsed = decoded.value
         if parsed is None:  # Defensive guard for future decoder implementations.
             return "invalid"
-        if (
-            round(parsed["high_pressure_time"] + parsed["low_pressure_time"], 1)
-            > parsed["duration"]
-        ):
+        if pressure_exceeds_duration(parsed):
             parsed = dict(parsed, high_pressure_time=None, low_pressure_time=None)
         session_ts = int(parsed["session_timestamp"])
         duration = int(parsed["duration"])
@@ -4143,7 +4242,7 @@ class OralBLiveCoordinator:
                 self.last_battery_measurements[key] = (value, received_at.isoformat())
         self.data.update(parsed)
         self.observed_fields.update(parsed)
-        if self.data.get("protocol_version") == 6:
+        if self._brush_identity.features.capture != "off":
             _LOGGER.debug(
                 "%s: protocol-6 FF05 capture at %s from %s: %s "
                 "(battery=%s, remaining=%s)",
@@ -4187,7 +4286,7 @@ class OralBLiveCoordinator:
         self.data["protocol_version"] = protocol_version
         if self._pending_battery_runtime_zero:
             self._pending_battery_runtime_zero = False
-            self.data["battery_time_remaining"] = None if protocol_version == 6 else 0
+            self.data["battery_time_remaining"] = None if zero_runtime_unavailable(protocol_version) else 0
             self.observed_fields.add("battery_time_remaining")
         self.data["firmware_revision"] = firmware_revision
         if second_controller_version is not None:

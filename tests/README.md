@@ -197,8 +197,14 @@ pause grace. They reproduce a short session with pre-run sectors and a face
 that changes at the quiet-state transition. Capture tests verify that an absent
 clock or a placeholder record keeps the retry pending, FF05 still publishes,
 and debug logs distinguish an incomplete pair, a timed-out stage and a stale
-quiet window. These tests simulate Bluetooth transport. The protocol-6 field
-layout still requires correlated reads from a physical brush.
+quiet window. These tests simulate Bluetooth transport.
+
+`test_handle_capabilities.py` checks the protocol defaults, the exact model 50
+firmware 107 exception, scheduling after a successful settled battery read,
+failed contact and an already connected handle that stops advertising.
+`test_protocol6_probe.py` covers the optional FF08 comparison, pressure totals,
+identity changes, explicit confirmation and interrupted scans. The timer's
+meaning after stopping still needs confirmation on the physical handle.
 
 ## Issue 49: disconnected client cleanup
 

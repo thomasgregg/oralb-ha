@@ -6,8 +6,8 @@ regression-tested without installing Home Assistant.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Callable, Literal
+from dataclasses import dataclass, replace
+from typing import Any, Callable, Literal, NamedTuple
 
 
 SessionRecord = dict[str, int | float]
@@ -91,7 +91,7 @@ def parse_battery_status(
 
     if len(payload) >= 3:
         seconds = int.from_bytes(payload[1:3], "little")
-        if seconds == 0xFFFF or (protocol_version == 6 and seconds == 0):
+        if seconds == 0xFFFF or (seconds == 0 and zero_runtime_unavailable(protocol_version)):
             # Captured protocol-6 brushes return 00 00 while reporting a
             # non-empty battery. It is an unavailable sentinel, not a claim
             # that no brushing time remains. An explicit sentinel must also
@@ -310,16 +310,50 @@ def parse_session_record(payload: bytes | bytearray) -> SessionRecord:
     return result
 
 
-# Register compatibility explicitly instead of assuming that every older or
-# future protocol uses the newest known layout. Protocol 9 already followed
-# this decoder before protocol-aware dispatch was introduced, so retaining it
-# here preserves that existing behavior while protocols 7/8 remain the
-# verified captures documented in docs/protocol.md.
-SESSION_RECORD_DECODERS: dict[int, SessionRecordDecoder] = {
-    7: parse_session_record,
-    8: parse_session_record,
-    9: parse_session_record,
+class BrushIdentity(NamedTuple):
+    """Model, protocol and firmware in FF02 order."""
+
+    model: int | None
+    protocol: int | None
+    firmware: int | None
+
+    @property
+    def features(self) -> BrushCapabilities:
+        return _BY_IDENTITY.get(self, _BY_PROTOCOL.get(self.protocol, _DEFAULT))
+
+
+@dataclass(frozen=True)
+class BrushCapabilities:
+    """Static evidence only. Live services and connection ownership still apply."""
+
+    decoder: SessionRecordDecoder | None = None
+    zero_runtime_unavailable: bool = False
+    capture: Literal["off", "retry", "once"] = "off"
+    manual_selection: bool = False
+    verify_silent_battery: bool = False
+
+
+_DEFAULT = BrushCapabilities()
+_STANDARD = BrushCapabilities(decoder=parse_session_record)
+_CAPTURE = BrushCapabilities(zero_runtime_unavailable=True, capture="retry")
+# Preserve protocol 9 compatibility. Never assume a future protocol uses this layout.
+_BY_PROTOCOL = {6: _CAPTURE, 7: _STANDARD, 8: _STANDARD, 9: _STANDARD}
+_BY_IDENTITY = {
+    # Issue 38. An unselected slot can stay stale even across connections.
+    BrushIdentity(50, 6, 107): replace(
+        _CAPTURE, capture="once", manual_selection=True, verify_silent_battery=True,
+    ),
 }
+
+
+def zero_runtime_unavailable(protocol: int | None) -> bool:
+    """FF05 semantics also apply to delayed identity and restored runtime values."""
+    return _BY_PROTOCOL.get(protocol, _DEFAULT).zero_runtime_unavailable
+
+
+def pressure_exceeds_duration(record: SessionRecord) -> bool:
+    """Both pressure times share the same duration budget, in tenths of a second."""
+    return round(record["high_pressure_time"] + record["low_pressure_time"], 1) > record["duration"]
 
 
 def decode_session_record(
@@ -340,7 +374,7 @@ def decode_session_record(
             "unresolved", reason="brush protocol version is not available yet"
         )
 
-    decoder = SESSION_RECORD_DECODERS.get(protocol_version)
+    decoder = BrushIdentity(model_id, protocol_version, firmware_revision).features.decoder
     if decoder is None:
         details = [f"protocol {protocol_version}"]
         if model_id is not None:
