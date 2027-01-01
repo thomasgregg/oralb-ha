@@ -1122,16 +1122,21 @@ raw `FF29` and `FF22` with read timestamps, same-connection `FF05` when availabl
 and the last locally reconstructed session. Fresh `FF05` is applied independently.
 By default, an incomplete record/clock pair remains eligible for a bounded retry.
 On model 50, protocol 6, firmware 107, an unselected slot can stay stale.
-A successful direct battery refresh after settlement ends that generation's
-diagnostic retries, even for an unset clock or an empty record. A failed
-connection or battery read can still retry. The early battery refresh while
-a stop is pending does not replace the settled follow-up.
+A successful direct FF05 after the stop ends diagnostic retries for that
+generation, even if the record is still settling. A failed connection or
+battery read can still retry. Pause handling and session publication are
+independent. If the motor resumes, the next stop requests a new refresh.
+The first successful post-stop refresh can also sample a readable FF08.
+This optional timer stays in memory for comparison only. It never advances
+the live timer, changes a duration or selects a record.
 
 If both advertisement histories were fresh at connection start and this
-handle goes quiet, the coordinator can verify FF02 and idle FF04 and read
-only FF05 within nine seconds, three seconds per operation. A conflicting
-packet, loss of ownership, new stop or motor start invalidates the read.
-The ordinary 20-second deadline still applies to establishing the connection.
+handle goes quiet, the coordinator verifies FF02 and idle FF04 before
+FF05 and the optional FF08. Each gets up to three seconds, at most twelve
+seconds total. A conflicting packet, loss of ownership, new stop or motor
+start invalidates a pending timer read. This handle gets up to 45 seconds
+to connect, then up to 20 seconds for reads if still advertising. Other
+profiles keep the shared 20-second deadline.
 Attempts still require recent, connectable observations in idle, charging or
 one of the two summary states. `selection_menu` can be used while brushing and
 therefore does not authorize a quiet read.

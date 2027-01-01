@@ -34,7 +34,24 @@
   },
   "entity": {
     "sensor": {
-      "session_history": { "name": "Session history" }
+      "session_history": { "name": "Session history" },
+      "sync_status": {
+        "name": "Sync status",
+        "state": {
+          "inactive": "Inactive",
+          "waiting": "Waiting",
+          "connecting": "Connecting",
+          "reading": "Reading",
+          "retrying": "Retrying",
+          "success": "Success",
+          "failed": "Failed"
+        },
+        "state_attributes": {
+          "last_successful_sync": { "name": "Last successful sync" },
+          "timer_status": { "name": "Timer status" },
+          "timer_seconds": { "name": "Timer (seconds)" }
+        }
+      }
     }
   },
   "services": {

@@ -393,10 +393,10 @@ def test_last_connection_may_be_fresh_while_other_advertisement_is_stale(tmp_pat
     asyncio.run(exercise())
 
 
-def test_probe_overrides_connector_timeout_without_touching_normal_clients():
+def test_slow_client_overrides_connector_timeout_without_touching_default():
     async def exercise():
         with patch.object(coordinator.BleakClientWithServiceCache, "connect") as connect:
-            client = object.__new__(protocol6_probe.ProbeClient)
+            client = object.__new__(coordinator.SlowConnectClient)
             await client.connect(timeout=20, dangerous_use_bleak_cache=True)
             connect.assert_awaited_once_with(timeout=45, dangerous_use_bleak_cache=True)
         assert const.SYNC_CONNECTION_TIMEOUT_SECONDS == 20
@@ -414,7 +414,7 @@ def test_slow_connection_requires_live_identity_and_idle_state(tmp_path, after):
 
         async def connect(client_class, *args, **kwargs):
             nonlocal now, info
-            assert client_class is protocol6_probe.ProbeClient
+            assert client_class is coordinator.SlowConnectClient
             assert kwargs["max_attempts"] == 1
             now += 42
             info = {
@@ -499,7 +499,7 @@ def test_probe_timeout_identifies_stage_and_releases_lock(tmp_path, failure):
             patch.object(coordinator.bluetooth, "async_last_service_info", return_value=advertisement()),
             patch.object(coordinator.bluetooth, "async_ble_device_from_address"),
             patch.object(brush, "_async_establish_brush_connection", side_effect=connect) as establish,
-            patch.object(coordinator, "PROBE_CONNECT_SECONDS", 0.1),
+            patch.object(coordinator, "SLOW_CONNECT_SECONDS", 0.1),
             patch.object(protocol6_probe, "PROBE_SCAN_SECONDS", 0.1),
             pytest.raises(ProbeError, match=f"Timed out while {stage}") as error,
         ):

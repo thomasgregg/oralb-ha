@@ -12,6 +12,7 @@ import asyncio
 import logging
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -144,12 +145,11 @@ from .protocol import (
     zero_runtime_unavailable,
 )
 from .protocol6_probe import (
-    PROBE_CONNECT_SECONDS,
-    ProbeClient,
     ProbeError,
     inspect_records,
     probe_step,
 )
+from .sync_transport import SLOW_CONNECT_SECONDS, SlowConnectClient, timer_diagnostic
 from .validation import (
     BRIDGE_SUMMARY_WINDOW_SECONDS,
     SectorValidator,
@@ -237,6 +237,8 @@ class OralBLiveCoordinator:
         self.name = name
         self.mode = mode
         self.data: dict[str, Any] = {
+            "sync_status": "inactive" if mode == CONNECTION_MODE_LIVE else "waiting",
+            "last_successful_sync": None,
             "state": None,
             "state_raw": None,
             "time": None,
@@ -412,6 +414,7 @@ class OralBLiveCoordinator:
         self._fresh_advertisement_seen = False
         self._sync_waiting = False
         self._maintenance_revision = 0
+        self._stop_timer: dict[str, Any] = {}
         self._session_record_not_before = 0.0
         self._session_pending_sync = True  # seed on startup
         self._last_sync_attempt = 0.0
@@ -930,6 +933,8 @@ class OralBLiveCoordinator:
 
     def live_field_available(self, key: str) -> bool:
         """A reachable charger alone cannot refresh unrelated handle values."""
+        if key == "sync_status":
+            return True
         if key == "mode" and self._bridge_mode_pending:
             return False
         if key == "toothbrush_state" and self._charger_state_fresh is not None:
@@ -1385,6 +1390,8 @@ class OralBLiveCoordinator:
         """Attach a locally verified iO Sense paired to this brush."""
         self._charger_association_generation += 1
         self._clear_charger_record()
+        self.data["sync_status"] = "inactive"
+        self._stop_timer.clear()
         self.data["charger_address"] = charger.address
         self._push()
 
@@ -1392,6 +1399,8 @@ class OralBLiveCoordinator:
         """Resume the normal passive fallback when pairing is no longer verified."""
         self._charger_association_generation += 1
         self._clear_charger_record()
+        if self.mode != CONNECTION_MODE_LIVE:
+            self.data["sync_status"] = "waiting"
         self._arm_sync_wakeup()
         self._push()
 
@@ -1991,9 +2000,27 @@ class OralBLiveCoordinator:
         else:
             self._arm_sync_wakeup()
 
+    @property
+    def stop_timer(self) -> dict[str, Any]:
+        """Return the optional automatic sample for the current stop."""
+        return self._stop_timer.copy()
+
+    def _set_sync_status(self, state: str) -> None:
+        """Report automatic brief sync independently of session imports."""
+        if self._stopping or self.mode == CONNECTION_MODE_LIVE or (
+            self.charger and self.charger.address
+        ):
+            return
+        if self.data["sync_status"] != state:
+            self.data["sync_status"] = state
+            self._push()
+
     def _request_battery_refresh(self) -> None:
         """A new stop must not be consumed by an older read or retry wait."""
         self._maintenance_revision += 1
+        self._stop_timer.clear()
+        if not (self.charger and self.charger.address):
+            self.data["sync_status"] = "waiting"
         self._maintenance_pending = True
         self._reset_maintenance_sync_retry()
         if self._sync_waiting and self._sync_task and not self._sync_task.done():
@@ -2100,6 +2127,10 @@ class OralBLiveCoordinator:
 
     async def async_probe_protocol6(self, *, include_older: bool) -> dict[str, Any]:
         """Run an explicit diagnostic now or fail. Never queue a future write."""
+        if self._sync_waiting:
+            if self.data["sync_status"] == "retrying":
+                raise ProbeError("Background sync is waiting to retry. Check Sync status.")
+            raise ProbeError("Waiting for the brushing session to settle.")
         if self._probe_task is not None or self._connect_lock.locked() or (
             self._sync_task and not self._sync_task.done()
         ):
@@ -2143,9 +2174,9 @@ class OralBLiveCoordinator:
                 self._last_sync_attempt = time.monotonic()
                 client = None
                 try:
-                    async with probe_step("connecting to the brush", PROBE_CONNECT_SECONDS):
+                    async with probe_step("connecting to the brush", SLOW_CONNECT_SECONDS):
                         client = await self._async_establish_brush_connection(
-                            device, max_attempts=1, client_class=ProbeClient
+                            device, max_attempts=1, client_class=SlowConnectClient
                         )
                     report = await inspect_records(
                         client, guard, include_older=include_older, expected=expected,
@@ -2157,12 +2188,14 @@ class OralBLiveCoordinator:
                     if (
                         recent is not None
                         and recent.logical_generation == generation
-                        and recent.face_generation == self._session_face_generation
                         and recent.source == DATA_SOURCE_ADVERTISEMENT
                         and recent.start == self.data["last_session_start"]
                         and recent.duration == self.data["last_session_duration"]
                     ):
+                        # Opening the mode menu retires a display face, but
+                        # only confirmed brushing advances logical generation.
                         report["local_duration"] = recent.duration
+                        report.update({f"sync_{key}": value for key, value in self._stop_timer.items()})
                         latest = report["records"][0]
                         if latest["status"] == "candidate":
                             report["selected_minus_local_seconds"] = (
@@ -2287,6 +2320,7 @@ class OralBLiveCoordinator:
                         attempt,
                         attempts,
                     )
+                    self._set_sync_status("retrying")
                     await self._async_sync_delay(retry_delay)
 
             if (
@@ -2301,6 +2335,12 @@ class OralBLiveCoordinator:
                 and outcome.session_result != "deferred"
             ):
                 self._defer_maintenance_sync()
+
+            if self._maintenance_revision == maintenance_revision:
+                if outcome.session_result == "deferred" or self._session_active:
+                    self._set_sync_status("waiting")
+                else:
+                    self._set_sync_status("success" if battery_refreshed else "failed")
 
             if outcome.session_result in _SESSION_SYNC_RESOLVED_RESULTS:
                 self._processed_session_generation = max(
@@ -2358,20 +2398,9 @@ class OralBLiveCoordinator:
 
     async def _async_silent_battery(
         self, client: BleakClientWithServiceCache, expected: BrushIdentity,
-        association: int, generation: int, revision: int,
+        current: Callable[[], bool],
     ) -> bytes | bytearray | None:
         """Only recover FF05 on a previously authorized link that went quiet."""
-        def current() -> bool:
-            return (
-                client.is_connected
-                and self._owns_brief_sync(association)
-                and self._session_generation == generation
-                and self._maintenance_revision == revision
-                and not self._session_active
-                and self._brush_identity == expected
-                and self._sync_window_blocker(expected=expected, connected=True) is None
-            )
-
         if not current():
             return None
         identity = await self._async_sync_read(client, CHAR_MODEL_ID, "verify identity")
@@ -2382,6 +2411,23 @@ class OralBLiveCoordinator:
             return None
         status = await self._async_sync_read(client, CHAR_STATUS_BLOB, "status")
         return status if current() else None
+
+    async def _sample_stop_timer(
+        self, client: BleakClientWithServiceCache, current: Callable[[], bool],
+    ) -> None:
+        """Observe FF08 on the existing connection, never as session evidence."""
+        if not current():
+            return
+        try:
+            timer = client.services.get_characteristic(CHAR_BRUSH_TIME)
+            if timer is None or "read" not in timer.properties:
+                self._stop_timer = {"timer_status": "unavailable"}
+                return
+            raw = await self._async_sync_read(client, CHAR_BRUSH_TIME, "post-stop timer")
+        except (AttributeError, BleakError, OSError, RuntimeError):
+            raw = None
+        if current():
+            self._stop_timer = timer_diagnostic(raw)
 
     async def _async_sync_once(self) -> _SyncOutcome:
         """Publish current battery first, then recover a settled retained record."""
@@ -2413,16 +2459,23 @@ class OralBLiveCoordinator:
             client = None
             stage = "connection and service discovery"
             revision = self._maintenance_revision
+            slow = identity.features.slow_connect
+            deadline = SLOW_CONNECT_SECONDS if slow else SYNC_CONNECTION_TIMEOUT_SECONDS
+            self._set_sync_status("connecting")
             try:
-                async with asyncio.timeout(SYNC_CONNECTION_TIMEOUT_SECONDS):
-                    client = await self._async_establish_brush_connection(
-                        ble_device,
-                        max_attempts=2,
-                    )
+                async with asyncio.timeout(deadline):
+                    if slow:
+                        client = await self._async_establish_brush_connection(
+                            ble_device, max_attempts=1, client_class=SlowConnectClient,
+                        )
+                    else:
+                        client = await self._async_establish_brush_connection(
+                            ble_device, max_attempts=2,
+                        )
                 elapsed = time.monotonic() - self._last_sync_attempt
-                if elapsed >= SYNC_CONNECTION_TIMEOUT_SECONDS:
+                if elapsed >= deadline:
                     raise TimeoutError
-                remaining = SYNC_CONNECTION_TIMEOUT_SECONDS - elapsed
+                remaining = deadline - elapsed
                 silent = verify and not self._fresh_sync_window()
                 if verify and (
                     self._brush_identity != identity
@@ -2432,16 +2485,35 @@ class OralBLiveCoordinator:
                     or revision != self._maintenance_revision
                 ):
                     return _SyncOutcome("deferred")
-                # Only a verified silent link gets a separate budget for FF02/04/05.
-                budget = 3 * SYNC_READ_TIMEOUT_SECONDS if silent else remaining
+
+                def current() -> bool:
+                    """Check the same stop and connection before and after each read."""
+                    return (
+                        client.is_connected and self._owns_brief_sync(association)
+                        and self._brush_identity == identity
+                        and self._session_generation == target_generation
+                        and self._maintenance_revision == revision
+                        and not self._session_active
+                        and self._sync_window_blocker(expected=identity, connected=silent) is None
+                    )
+
+                sample_timer = (
+                    identity.features.sample_stop_timer and self._maintenance_pending
+                    and target_generation > 0 and self._session_record_not_before > 0
+                    and not self._stop_timer
+                )
+                # Retain the shared deadline for ordinary clients. Bound
+                # FF02/04/05 and optional FF08 separately on verified quiet links.
+                budget = SYNC_CONNECTION_TIMEOUT_SECONDS if slow else remaining
+                if silent:
+                    budget = (3 + int(sample_timer)) * SYNC_READ_TIMEOUT_SECONDS
+                self._set_sync_status("reading")
                 async with asyncio.timeout(budget):
                     maintenance_revision = self._maintenance_revision
                     battery_versions = self._battery_field_versions.copy()
                     stage = "FF05 battery"
                     if silent:
-                        status = await self._async_silent_battery(
-                            client, identity, association, target_generation, revision
-                        )
+                        status = await self._async_silent_battery(client, identity, current)
                     else:
                         status = await self._async_quiet_read(client, CHAR_STATUS_BLOB, "status")
                     if not self._owns_brief_sync(association):
@@ -2452,6 +2524,7 @@ class OralBLiveCoordinator:
                     if battery_refreshed:
                         if self._maintenance_revision == maintenance_revision:
                             self._mark_maintenance_sync_success()
+                            self.data["last_successful_sync"] = dt_util.utcnow()
                         self._push()
                     settling = (
                         self._session_active
@@ -2465,6 +2538,9 @@ class OralBLiveCoordinator:
                     ):
                         stage = "FF0A display face"
                         face_read = await self._async_quiet_display_face(client)
+                    if battery_refreshed and sample_timer:
+                        stage = "FF08 post-stop diagnostic"
+                        await self._sample_stop_timer(client, current)
                     # Re-check settlement after I/O; a new motor stop may have
                     # happened while the face read was outstanding.
                     if (
@@ -2533,15 +2609,14 @@ class OralBLiveCoordinator:
                     battery_sample=status,
                     charger_association=association,
                 )
-        # A diagnostic-only capture cannot refine the session. Keep retries for
-        # transport/status failure, an unsettled stop, or a changed owner.
+        # A diagnostic-only record cannot improve a local session. An early
+        # FF05 can finish sync without finalizing the pending pause. A resumed
+        # motor will request a fresh battery read at its next physical stop.
         if (
-            result == "missing" and identity.features.capture == "once"
+            result in {"missing", "settling"} and identity.features.capture == "once"
             and battery_refreshed and self._brush_identity == identity
             and target_generation == self._session_generation
-            and revision == self._maintenance_revision
-            and not self._session_active and self._pending_session is None
-            and time.monotonic() >= self._session_record_not_before
+            and revision == self._maintenance_revision and not self._session_active
         ):
             result = "unsupported"
         any_value_read = face_read or any(

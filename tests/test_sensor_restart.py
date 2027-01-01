@@ -856,3 +856,25 @@ def test_reload_during_pause_snapshots_stopped_session(tmp_path, with_menu):
         assert replacement.data["sessions_today"] == 1
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("mode,initial", [
+    (const.CONNECTION_MODE_CHARGER, "waiting"), (const.CONNECTION_MODE_LIVE, "inactive"),
+])
+def test_sync_status_remains_visible_without_advertisements(tmp_path, mode, initial):
+    async def exercise():
+        brush = _brush(await _home(tmp_path), mode=mode)
+        entity = await _add(brush, "sync_status")
+        assert _state(entity).state == initial
+        assert not entity.assumed_state
+        assert _state(entity).attributes["last_successful_sync"] is None
+        if mode == const.CONNECTION_MODE_CHARGER:
+            brush.data["sync_status"] = "success"
+            brush._stop_timer = {"timer_status": "zero", "timer_seconds": 0}
+            await _update(brush)
+            assert _state(entity).state == "success"
+            assert _state(entity).attributes["timer_seconds"] == 0
+            brush._request_battery_refresh()
+            await _update(brush)
+            assert "timer_seconds" not in _state(entity).attributes
+    asyncio.run(exercise())

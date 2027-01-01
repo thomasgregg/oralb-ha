@@ -102,6 +102,15 @@ SENSORS: tuple[OralBSensorDescription, ...] = (
         data_key="state",
     ),
     OralBSensorDescription(
+        key="sync_status",
+        data_key="sync_status",
+        translation_key="sync_status",
+        device_class=SensorDeviceClass.ENUM,
+        options=["inactive", "waiting", "connecting", "reading", "retrying", "success", "failed"],
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:sync",
+    ),
+    OralBSensorDescription(
         key="time",
         # Toothbrush Card gives an explicit brushing-time key precedence over
         # the integration's other duration-class diagnostics.
@@ -886,6 +895,11 @@ class OralBLiveSensor(RestoreSensor):
             self.async_write_ha_state()
             return
         self._attr_native_value = value
+        if key == "sync_status":
+            self._attr_extra_state_attributes = {
+                "last_successful_sync": data.get("last_successful_sync"),
+                **self.coordinator.stop_timer,
+            }
         if self.entity_description.key == "last_session":
             high_pressure_seconds = data.get("last_session_high_pressure_time")
             self._attr_extra_state_attributes = {

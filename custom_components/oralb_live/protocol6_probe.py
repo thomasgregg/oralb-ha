@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from bleak import BleakClient
-from bleak_retry_connector import BleakClientWithServiceCache, BleakError
+from bleak_retry_connector import BleakError
 
 from .const import (
     CHAR_BRUSH_TIME,
@@ -24,19 +24,11 @@ from .const import (
 from .protocol import (
     BrushIdentity, parse_battery_status, parse_session_record, pressure_exceeds_duration,
 )
+from .sync_transport import timer_diagnostic
 
 _SELECTOR = "a0f0ff21-5047-4d53-8208-4f72616c2d42"
-PROBE_CONNECT_SECONDS = 45
 PROBE_SCAN_SECONDS = 30
 _UNSET = 0xFFFFFFFF
-
-
-class ProbeClient(BleakClientWithServiceCache):
-    """Override the connector's 20s connect argument only for the manual test."""
-
-    async def connect(self, **kwargs: Any) -> None:
-        kwargs["timeout"] = PROBE_CONNECT_SECONDS
-        await super().connect(**kwargs)
 
 
 class ProbeError(Exception):
@@ -190,12 +182,7 @@ async def inspect_records(
                 raise
             report["timer_status"] = "read_failed"
             return report
-        report["timer_status"] = "invalid"
-        if len(raw) == 2 and raw[1] < 60:
-            seconds = raw[0] * 60 + raw[1]
-            if seconds <= MAX_SESSION_SECONDS:
-                report["timer_status"] = "zero" if not seconds else "present"
-                report["timer_seconds"] = seconds
+        report.update(timer_diagnostic(raw))
         return report
 
     if not include_older or first["status"] != "candidate":

@@ -826,10 +826,15 @@ For model 50 with protocol 6 and firmware 107, this beta includes an
 [optional session selection test](docs/protocol-6-test.md). An administrator
 can explicitly send a record selection command to the handle and compare the
 result with the default read, the handle timer and the local duration when
-available. No sessions are imported. On this firmware, a successful battery
-refresh after the session settles ends retries for an unusable stored record.
-If the handle stops advertising while connecting, Oral-B Live can still read
-the battery after verifying its identity and idle state.
+available. No sessions are imported. On this firmware, background sync allows
+up to 45 seconds to connect and samples the timer after brushing when
+available. A valid battery read ends retries for the stale record even
+during the pause window. Normal session tracking still waits for a resume.
+
+**Sync status** on the brush device shows background connection progress
+and the time of the last successful battery refresh since setup. It stays
+readable while the brush sleeps. It shows **Inactive** when the iO Sense
+bridge or Home Assistant direct mode handles the connection.
 
 For a protocol-6 report, collect an `FF29`/`FF22` baseline before
 brushing and another pair after one known session. Use a quiet connection window

@@ -3,8 +3,9 @@
 This beta checks whether choosing a record on the handle returns the brushing
 session you expect. It never imports the response into Home Assistant.
 The test reports what it found without changing sensors, counts or assignments.
-On this handle, normal sync now stops retrying an unusable record once a
-post-session battery read succeeds after the brush has settled.
+On this handle, background sync can sample the timer before the brush goes
+to sleep. A successful battery read after stopping ends retries for the
+stale record, even during the pause window.
 
 ## Before you start
 
@@ -20,8 +21,15 @@ post-session battery read succeeds after the brush has settled.
 
 If the mode menu appears (state 8), put the brush back on its charger.
 The menu can also appear during brushing. Wait until it reports charging.
-If the brush is busy, let normal sync finish and allow another minute. Avoid
-reloading the entry because a reload loses the in-memory comparison.
+Check **Sync status** on the brush device. **Waiting** means the integration
+is waiting for an opportunity. **Connecting**, **Reading** and **Retrying**
+show progress. **Success** means a battery refresh succeeded. **Failed**
+keeps the previous success time. **Inactive** means direct mode or a matched
+iO Sense handles the connection. The timestamp resets on reload.
+
+Let background sync finish and allow a minute before testing. If necessary,
+lift and redock the handle without starting the motor. The comparison
+survives that menu wake. Reloading the integration clears it.
 
 ## Slow connections
 
@@ -72,16 +80,16 @@ data:
 | --- | --- |
 | `baseline_session_id` | ID before selection, if the default record could be parsed. It may belong to a previous session. |
 | `records[0].session_id` and `duration` | The selected slot and duration in seconds. Compare with the handle. |
+| `sync_timer_status` and `sync_timer_seconds` | Automatic FF08 sample from the post-stop connection, when available. Also shown as `timer_status` and `timer_seconds` on Sync status. |
 | `timer_status` and `timer_seconds` | Optional FF08 timer sampled after the scan. A zero may mean the timer already cleared. An absent, invalid or failed read leaves the duration out. |
 | `local_duration` | Last local broadcast observation from this session generation. Omitted if the integration cannot identify that observation, including after reload. |
 | `selected_minus_local_seconds` and `mode_matches_local` | Difference in seconds and whether the known modes agree. Similar values alone cannot establish that two records belong together. |
 | `high_pressure_seconds`, `low_pressure_seconds` and `pressure_exceeds_duration` | Experimental values in each selected record. The flag checks the sum against duration. These values never update pressure sensors. |
 
-For a useful comparison, try **latest only** about two minutes after brushing,
-then repeat once after another minute without brushing again. Does the timer
-remain available? Does the selected duration change under the same ID?
-If you normally pause and resume, note that when reporting pressure totals.
-There is no need to change your routine, reset the clock or disconnect Home Assistant.
+Run **latest only** once after normal brushing. Compare the automatic sample
+with the later manual reading, the handle and Home Assistant. A zero or
+missing value is useful too. There is no need to change your routine,
+reset the clock or disconnect Home Assistant.
 
 ## What to report in [issue #38](https://github.com/thomasgregg/oralb-ha/issues/38)
 
@@ -90,7 +98,7 @@ addresses, person names, raw records or brushing times are needed.
 
 - Did the selected duration, mode and battery match the handle? Did the
   session ID change after the next brushing?
-- Did the action work without reloading? Include `timer_status`, the available
+- Did the action work without reloading? Include both timer statuses, the available
   durations and the difference. Note whether the pressure sum exceeded duration.
 - What were `baseline`, `selection_changed_bytes`, `clock` and
   `clock_consistent`? A candidate has the expected shape. A matching baseline
@@ -124,9 +132,10 @@ It stops going deeper on an empty, malformed, zero-ID or repeated record.
 There is no cleanup write after a transport failure or loss of the quiet
 connection. The action never writes a clock, user account, light setting
 or configuration value. It uses the normal connection lock and cooldown.
-Background sync never selects a slot. The connection deadline remains 20
-seconds. If this handle stops advertising while connecting, only an identity
-check, idle-state check and battery read get a separate nine-second budget.
+Background sync never selects a slot. This handle has up to 45 seconds
+to connect, then 20 seconds for background reads. If it stops advertising
+while connecting, only identity, idle state, battery and the optional timer
+can be read, with a combined limit of 12 seconds.
 
 For automatic recovery we still need multiple captures with a usable clock,
 including at least one session genuinely missed by Home Assistant. For a

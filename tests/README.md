@@ -173,7 +173,7 @@ compatibility; optional-read failures; restoration races; and normal-grace
 pause/resume and consecutive-session accounting. Retries enforce the same
 60-second minimum interval as the first connection. Quiet history expires
 after 15 seconds; each maintenance read has a three-second deadline and the
-whole connection attempt has a 20-second deadline, with a separate bounded
+default connection attempt has a 20-second deadline, with a separate bounded
 three-second disconnect. These bounds do not apply to the direct mode's ongoing
 notification connection.
 
@@ -200,8 +200,10 @@ and debug logs distinguish an incomplete pair, a timed-out stage and a stale
 quiet window. These tests simulate Bluetooth transport.
 
 `test_handle_capabilities.py` checks the protocol defaults, the exact model 50
-firmware 107 exception, scheduling after a successful settled battery read,
-failed contact and an already connected handle that stops advertising.
+firmware 107 exception, 45-second connection boundary, early and settled
+battery reads, retry status, timer loss during a read, pause and resume,
+and a lift and redock before manual comparison. Sensor tests exercise
+sleeping brushes and inactive direct mode in Home Assistant.
 `test_protocol6_probe.py` covers the optional FF08 comparison, pressure totals,
 identity changes, explicit confirmation and interrupted scans. The timer's
 meaning after stopping still needs confirmation on the physical handle.
