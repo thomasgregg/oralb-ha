@@ -569,6 +569,31 @@ Uptime, automatic updates, touchpad status and brush connection policy are
 disabled by default. The integration does not write display, light, network or
 update settings.
 
+### Reset brush head counters
+
+After fitting a new head, an administrator can reset the counters on the
+handle to **90 days and 6 hours of brushing**. This beta supports model 50
+with firmware 107 and model 49 with firmware 50, both on protocol 6.
+Installing the beta and normal sync leave the counters alone.
+
+Close the Oral-B app and leave the handle awake and charging on its regular
+base in **Charger/app compatible** mode without a matched iO Sense. Wait for
+sync to finish and allow a minute after the last connection attempt. Use a
+connectable Bluetooth adapter or proxy.
+
+In **Developer tools → Actions**, choose **Oral-B Live → Reset brush head
+counters** (`oralb_live.reset_brush_head`). Select an enabled sensor on the
+correct handle, check **I replaced this brush head** and run the action once.
+This changes both counters on the brush. Home Assistant cannot undo it.
+
+**verified** means the handle returned the exact new values after two seconds.
+**already_full** means both values were already at their maximum and no write
+was needed. If the result is uncertain, check the handle before trying again.
+**Sync status** only confirms a battery refresh. To see the counters, enable
+**Brush head remaining** and **Brush head brushing time remaining** on the
+brush device. Overnight persistence, countdown after brushing and interaction
+with the Oral-B app still need hardware verification.
+
 <a name="restored-readings-and-session-history"></a>
 
 ## Session history and actions
@@ -702,7 +727,7 @@ iO Sense support and more diagnostics.
 | Works while using the Oral-B app or charger display | Normally, because it mainly listens for broadcasts | Yes in **Charger/app compatible** mode only |
 | Connection choice | Automatic | **Charger/app compatible** or **Home Assistant direct** |
 | Oral-B cloud required | No | No |
-| Changes brush or charger settings | No | Read-only |
+| Changes brush or charger settings | No | [Manual brush head reset](#reset-brush-head-counters) on two tested handles in this beta. Charger settings remain read-only. |
 
 ## Known limitations
 

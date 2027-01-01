@@ -330,6 +330,7 @@ class BrushCapabilities:
     zero_runtime_unavailable: bool = False
     capture: Literal["off", "retry", "once"] = "off"
     manual_selection: bool = False
+    head_reset: bool = False
     verify_silent_battery: bool = False
     slow_connect: bool = False
     sample_stop_timer: bool = False
@@ -341,10 +342,12 @@ _CAPTURE = BrushCapabilities(zero_runtime_unavailable=True, capture="retry")
 # Preserve protocol 9 compatibility. Never assume a future protocol uses this layout.
 _BY_PROTOCOL = {6: _CAPTURE, 7: _STANDARD, 8: _STANDARD, 9: _STANDARD}
 _BY_IDENTITY = {
+    # Issue 100. Head reset and session selection are independent capabilities.
+    BrushIdentity(49, 6, 50): replace(_CAPTURE, head_reset=True),
     # Issue 38. An unselected slot can stay stale even across connections.
     BrushIdentity(50, 6, 107): replace(
         _CAPTURE, capture="once", manual_selection=True, verify_silent_battery=True,
-        slow_connect=True, sample_stop_timer=True,
+        slow_connect=True, sample_stop_timer=True, head_reset=True,
     ),
 }
 

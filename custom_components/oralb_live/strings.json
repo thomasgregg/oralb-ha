@@ -4,7 +4,9 @@
     "step": {
       "user": {
         "description": "Select your Oral-B toothbrush",
-        "data": { "address": "Device" }
+        "data": {
+          "address": "Device"
+        }
       },
       "bluetooth_confirm": {
         "description": "Set up {name}? Disable the official Oral-B integration entry for this brush first to avoid duplicate entities."
@@ -20,7 +22,9 @@
     "step": {
       "init": {
         "description": "Choose whether Home Assistant should cooperate with the charger/app or own the brush connection directly. A paired iO Sense is discovered and matched automatically.",
-        "data": { "connection_mode": "Connection mode" }
+        "data": {
+          "connection_mode": "Connection mode"
+        }
       }
     }
   },
@@ -34,7 +38,9 @@
   },
   "entity": {
     "sensor": {
-      "session_history": { "name": "Session history" },
+      "session_history": {
+        "name": "Session history"
+      },
       "sync_status": {
         "name": "Sync status",
         "state": {
@@ -47,14 +53,34 @@
           "failed": "Failed"
         },
         "state_attributes": {
-          "last_successful_sync": { "name": "Last successful sync" },
-          "timer_status": { "name": "Timer status" },
-          "timer_seconds": { "name": "Timer (seconds)" }
+          "last_successful_sync": {
+            "name": "Last successful sync"
+          },
+          "timer_status": {
+            "name": "Timer status"
+          },
+          "timer_seconds": {
+            "name": "Timer (seconds)"
+          }
         }
       }
     }
   },
   "services": {
+    "reset_brush_head": {
+      "name": "Reset brush head counters",
+      "description": "Set the handle to 90 days and 6 brushing hours after fitting a new head. Requires an administrator and a supported brush charging on its regular base.",
+      "fields": {
+        "entity_id": {
+          "name": "Brush sensor",
+          "description": "Choose a sensor on the handle whose head you replaced."
+        },
+        "confirm_reset": {
+          "name": "I replaced this brush head",
+          "description": "Write both counters to this handle now. This action cannot be undone in Home Assistant."
+        }
+      }
+    },
     "probe_protocol6": {
       "name": "Test protocol 6 session selection",
       "description": "Admin test for model 50, firmware 107. Close the Oral-B app and leave the brush idle. Returns diagnostics without importing sessions.",

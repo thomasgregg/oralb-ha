@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from typing import Any
 
 from bleak import BleakClient
@@ -12,6 +11,7 @@ from bleak_retry_connector import BleakError
 
 from .const import (
     CHAR_BRUSH_TIME,
+    CHAR_CONTROL,
     CHAR_MODEL_ID,
     CHAR_RTC,
     CHAR_SESSION_DATA,
@@ -24,40 +24,10 @@ from .const import (
 from .protocol import (
     BrushIdentity, parse_battery_status, parse_session_record, pressure_exceeds_duration,
 )
-from .sync_transport import timer_diagnostic
+from .sync_transport import ManualError, manual_step, timer_diagnostic
 
-_SELECTOR = "a0f0ff21-5047-4d53-8208-4f72616c2d42"
 PROBE_SCAN_SECONDS = 30
 _UNSET = 0xFFFFFFFF
-
-
-class ProbeError(Exception):
-    """Stop the diagnostic without falling back to an unselected record."""
-
-
-@asynccontextmanager
-async def probe_step(
-    stage: str, seconds: float, *, deadline: float | None = None
-) -> AsyncIterator[None]:
-    """Bound each operation by both its own limit and the remaining scan time."""
-    loop = asyncio.get_running_loop()
-    end = loop.time() + seconds
-    if deadline is not None:
-        end = min(end, deadline)
-    try:
-        # timeout_at schedules cancellation on the next loop iteration. Do
-        # not start a write if the previous operation already used the budget.
-        if loop.time() >= end:
-            raise TimeoutError
-        async with asyncio.timeout_at(end):
-            yield
-        if loop.time() >= end:
-            raise TimeoutError
-    except (TimeoutError, BleakError) as err:
-        # bleak-retry-connector can wrap an adapter timeout in BleakNotFoundError.
-        if not isinstance(err, TimeoutError) and not isinstance(err.__cause__, TimeoutError):
-            raise
-        raise ProbeError(f"Timed out while {stage}. No records were imported.") from err
 
 
 def describe(raw: bytes, clock: int | None) -> dict[str, Any]:
@@ -105,14 +75,14 @@ async def inspect_records(
     def check() -> None:
         guard()
         if not client.is_connected:
-            raise ProbeError("Brush disconnected. Run a new test after it wakes.")
+            raise ManualError("Brush disconnected. Run a new test after it wakes.")
 
     async def read(uuid: str, index: int | None = None) -> bytes:
         check()
         stage = f"reading {uuid[4:8].upper()}"
         if index is not None:
             stage += f" for slot {index}"
-        async with probe_step(stage, SYNC_READ_TIMEOUT_SECONDS, deadline=deadline):
+        async with manual_step(stage, SYNC_READ_TIMEOUT_SECONDS, deadline=deadline):
             value = bytes(await client.read_gatt_char(uuid))
         check()
         return value
@@ -121,31 +91,31 @@ async def inspect_records(
         # Fixed commands only. Reconfirm quiet state immediately before each write.
         state = await read(CHAR_STATE, index)
         if state and state[0] == 8:
-            raise ProbeError("The mode menu is open. Put the handle on its regular charger.")
+            raise ManualError("The mode menu is open. Put the handle on its regular charger.")
         if not state or state[0] not in SYNC_STATES:
-            raise ProbeError("The handle is no longer idle.")
+            raise ManualError("The handle is no longer idle.")
         check()
-        async with probe_step(
+        async with manual_step(
             f"selecting slot {index} on FF21", SYNC_READ_TIMEOUT_SECONDS, deadline=deadline
         ):
-            await client.write_gatt_char(_SELECTOR, bytes((2, index)), response=True)
+            await client.write_gatt_char(CHAR_CONTROL, bytes((2, index)), response=True)
         return await read(CHAR_SESSION_DATA, index)
 
     check()
     for uuid, prop in (
-        (_SELECTOR, "write"), (CHAR_MODEL_ID, "read"), (CHAR_STATE, "read"),
+        (CHAR_CONTROL, "write"), (CHAR_MODEL_ID, "read"), (CHAR_STATE, "read"),
         (CHAR_STATUS_BLOB, "read"), (CHAR_SESSION_DATA, "read"), (CHAR_RTC, "read"),
     ):
         characteristic = client.services.get_characteristic(uuid)
         if characteristic is None or prop not in characteristic.properties:
-            raise ProbeError(f"Required {uuid[4:8].upper()} {prop} capability is missing.")
+            raise ManualError(f"Required {uuid[4:8].upper()} {prop} capability is missing.")
     raw_identity = await read(CHAR_MODEL_ID)
     identity = BrushIdentity(*raw_identity) if len(raw_identity) == 3 else None
     if (
         identity is None or not identity.features.manual_selection
         or (expected is not None and expected != identity)
     ):
-        raise ProbeError("The connected handle did not confirm the expected model and firmware.")
+        raise ManualError("The connected handle did not confirm the expected model and firmware.")
 
     battery = await read(CHAR_STATUS_BLOB)
     baseline = await read(CHAR_SESSION_DATA)
@@ -174,9 +144,9 @@ async def inspect_records(
             return report
         try:
             raw = await read(CHAR_BRUSH_TIME)
-        except (BleakError, OSError, ProbeError) as err:
+        except (BleakError, OSError, ManualError) as err:
             check()
-            if isinstance(err, ProbeError) and not isinstance(
+            if isinstance(err, ManualError) and not isinstance(
                 err.__cause__, (TimeoutError, BleakError)
             ):
                 raise

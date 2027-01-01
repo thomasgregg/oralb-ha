@@ -6,9 +6,10 @@ account, cloud token, GraphQL request or internet connection.
 
 Normal operation reads data. The [protocol 6 test](protocol-6-test.md)
 adds an explicit admin action that writes a record selector to the handle.
-Charger read
-requests require GATT command writes, but it does not change charger display,
-lighting, Wi-Fi, update or brush configuration.
+The [brush head reset](../README.md#reset-brush-head-counters) is a separate
+confirmed administrator action that changes two counters directly on the handle.
+Charger requests use GATT writes to read data. They never change charger
+settings or forward configuration writes to the brush.
 
 ## Verified architecture
 
@@ -208,7 +209,7 @@ The configuration service is:
 
 | Characteristic | Access | Content |
 | --- | --- | --- |
-| `FF21` | read, write, notify | Control channel. Only the explicit protocol 6 test writes a record selector |
+| `FF21` | read, write, notify | Control channel for manual session selection and brush head reset |
 | `FF22` | read, write | Brush real-time clock |
 | `FF25` | read, write | Available brushing modes |
 | `FF26` | read, write | Per-sector pacer times |
@@ -218,9 +219,25 @@ The configuration service is:
 Service `A0F0FF80-5047-4D53-8208-4F72616C2D42` is the firmware-update channel.
 Its `FF81` command and `FF82` payload characteristics are not used.
 
-Although some characteristics permit writes, both integration modes use them
-only to obtain data or receive notifications; they do not write device
-settings.
+Automatic sync never writes settings. The manual brush head reset uses
+only the two exact model, protocol and firmware combinations reported in
+[#100](https://github.com/thomasgregg/oralb-ha/issues/100). This capability
+is independent of session selection. Both actions share exclusive connection
+ownership, advertisement checks, cancellation on unload and time limits.
+
+The reset requires charging advertisements, matching connected FF02 identity,
+readable FF04 and FF2D, and acknowledged writes on FF21 and FF2D. A live
+five-byte FF2D must have state 0 (reminders on), 0–90 days and 0–21600 seconds.
+The two counters are unsigned little-endian words. A full reading skips both
+writes. Otherwise the action checks FF04 for `04 00` before each write,
+selects only `37 31` on FF21 and writes `00 5a 00 60 54` to FF2D. It reads
+FF2D again after two seconds and publishes only an exact match through the
+existing refill sensors. There is no queue, automatic retry or rollback.
+An interruption after selection can leave the result unknown.
+
+The two reported handles accepted the values and the original counters were
+restored before reconnecting. Persistence and countdown from a reset remain
+unverified. The beta has no facility to write arbitrary selectors or counters.
 
 ### Direct notification stream
 
@@ -1355,13 +1372,13 @@ the integration's runtime design.
 
 The charger firmware is timing-sensitive. A controlled same-value brightness
 write showed that a success status can acknowledge transport before a setting
-is applied as intended. The value was restored during research. Write support
-is not part of the Home Assistant integration; a separate guarded
+is applied as intended. The value was restored during research. Charger write support
+is not part of the Home Assistant integration. A separate guarded
 [maintainer-only night-light tester](../tools/README.md#io-sense-night-light-tester)
 preserves the two audited write experiments, requires an explicit `--apply`
 flag and verifies changes by reading them back.
 
-For that reason Oral-B Live:
+For that reason the iO Sense bridge:
 
 - emits GET commands and read-only brush passthrough records only;
 - serialises every request and waits for the matching response;

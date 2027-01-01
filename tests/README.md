@@ -421,3 +421,11 @@ The Python tests verify idempotent static-path and frontend registration, gracef
 the card's `translation_key` lookups and the integration's sensor definitions.
 They also cover registration failures and a simulated passive session that
 stays in the selection menu while the timer advances.
+
+## Brush head reset
+
+`test_head_reset.py` runs the two #100 captures through a simulated handle,
+the coordinator and Home Assistant service checks. It covers authorization,
+exact commands, rejected states and identities, interruption between writes,
+mismatched readback, duplicate requests and preservation of history and
+assignments. These tests never contact a brush and cannot establish persistence.

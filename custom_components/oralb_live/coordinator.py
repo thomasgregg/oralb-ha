@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from weakref import WeakKeyDictionary
 
 from bleak.backends.characteristic import BleakGATTCharacteristic
@@ -144,12 +144,11 @@ from .protocol import (
     pressure_exceeds_duration,
     zero_runtime_unavailable,
 )
-from .protocol6_probe import (
-    ProbeError,
-    inspect_records,
-    probe_step,
+from .head_reset import reset_head
+from .protocol6_probe import inspect_records
+from .sync_transport import (
+    SLOW_CONNECT_SECONDS, ManualError, SlowConnectClient, manual_step, timer_diagnostic,
 )
-from .sync_transport import SLOW_CONNECT_SECONDS, SlowConnectClient, timer_diagnostic
 from .validation import (
     BRIDGE_SUMMARY_WINDOW_SECONDS,
     SectorValidator,
@@ -407,7 +406,7 @@ class OralBLiveCoordinator:
         self._gap_reset_baseline: int | None = None
         # --- charger-priority sync state ---
         self._sync_task: asyncio.Task | None = None
-        self._probe_task: asyncio.Task | None = None
+        self._manual_task: asyncio.Task | None = None
         self._sync_wakeup: asyncio.TimerHandle | None = None
         self._registering_bluetooth = False
         self._sync_started_at: float | None = None
@@ -516,10 +515,10 @@ class OralBLiveCoordinator:
         self._stopping = True
         self._cancel_menu_timer()
         sync_task = self._sync_task
-        probe_task = self._probe_task
-        if probe_task and not probe_task.done():
-            probe_task.cancel()
-            await asyncio.gather(probe_task, return_exceptions=True)
+        manual_task = self._manual_task
+        if manual_task and not manual_task.done():
+            manual_task.cancel()
+            await asyncio.gather(manual_task, return_exceptions=True)
         if self._sync_wakeup:
             self._sync_wakeup.cancel()
             self._sync_wakeup = None
@@ -2086,7 +2085,8 @@ class OralBLiveCoordinator:
         )
 
     def _sync_window_blocker(
-        self, *, expected: BrushIdentity | None = None, connected: bool = False
+        self, *, expected: BrushIdentity | None = None, connected: bool = False,
+        charging_only: bool = False,
     ) -> str | None:
         if self._stopping or self.mode == CONNECTION_MODE_LIVE:
             return "brief sync is inactive"
@@ -2121,63 +2121,85 @@ class OralBLiveCoordinator:
                 return "conflicting brush identity"
             if expected is not None and payload[ADV_IDX_STATE] == 8:
                 return "the mode menu is open (state 8). Put the handle on its regular charger."
+            if charging_only and payload[ADV_IDX_STATE] != 4:
+                return "place the handle on its regular charger and wait for charging"
             if payload[ADV_IDX_STATE] not in SYNC_STATES:
                 return f"{history} advertisement has brush state {payload[ADV_IDX_STATE]}"
         return None
 
     async def async_probe_protocol6(self, *, include_older: bool) -> dict[str, Any]:
-        """Run an explicit diagnostic now or fail. Never queue a future write."""
+        """Compare selected sessions without importing them."""
+        return await self._async_manual_operation("selection", include_older=include_older)
+
+    async def async_reset_brush_head(self) -> dict[str, Any]:
+        """Reset a newly replaced head on a supported handle."""
+        return await self._async_manual_operation("head_reset")
+
+    async def _async_manual_operation(
+        self, operation: Literal["selection", "head_reset"], *, include_older: bool = False
+    ) -> dict[str, Any]:
+        """Reserve one connection now or fail. Never queue a future write."""
+        resetting = operation == "head_reset"
         if self._sync_waiting:
             if self.data["sync_status"] == "retrying":
-                raise ProbeError("Background sync is waiting to retry. Check Sync status.")
-            raise ProbeError("Waiting for the brushing session to settle.")
-        if self._probe_task is not None or self._connect_lock.locked() or (
+                raise ManualError("Background sync is waiting to retry. Check Sync status.")
+            raise ManualError("Waiting for the brushing session to settle.")
+        if self._manual_task is not None or self._connect_lock.locked() or (
             self._sync_task and not self._sync_task.done()
         ):
-            raise ProbeError("Brush is busy. Wait for the current sync to finish.")
+            raise ManualError("Brush is busy. Wait for the current sync to finish.")
         if self.mode != CONNECTION_MODE_CHARGER:
-            raise ProbeError("Select Charger/app compatible mode first.")
+            raise ManualError("Select Charger/app compatible mode first.")
         generation = self._session_generation
         association = self._charger_association_generation
 
         info = bluetooth.async_last_service_info(self.hass, self.address, connectable=True)
         payload = info.manufacturer_data.get(ORALB_MANUFACTURER_ID) if info else None
         if not payload or len(payload) < 11:
-            raise ProbeError("Wake the handle and place it on its regular charger.")
+            raise ManualError("Wake the handle and place it on its regular charger.")
         expected = _advertised_identity(payload)
-        if not expected.features.manual_selection:
-            raise ProbeError("Session selection is unavailable on this model or firmware.")
+        if resetting and not expected.features.head_reset:
+            raise ManualError("Brush head reset is unavailable on this model or firmware.")
+        if not resetting and not expected.features.manual_selection:
+            raise ManualError("Session selection is unavailable on this model or firmware.")
 
         def guard(*, connected: bool = True) -> None:
-            if blocker := self._sync_window_blocker(expected=expected, connected=connected):
-                raise ProbeError(f"Cannot test now: {blocker}")
+            if blocker := self._sync_window_blocker(
+                expected=expected, connected=connected, charging_only=resetting
+            ):
+                raise ManualError(f"Cannot test now: {blocker}")
             if (
                 not self._owns_brief_sync(association)
                 or self._session_generation != generation
                 or self._session_active or self._pending_session is not None
                 or time.monotonic() < self._session_record_not_before
             ):
-                raise ProbeError("Wait for the handle and session to settle.")
+                raise ManualError("Wait for the handle and session to settle.")
 
         async def run() -> dict[str, Any]:
             if self._connect_lock.locked() or (self._sync_task and not self._sync_task.done()):
-                raise ProbeError("Brush is busy. Wait for the current sync to finish.")
+                raise ManualError("Brush is busy. Wait for the current sync to finish.")
             async with self._connect_lock:
                 guard(connected=False)
                 if time.monotonic() - self._last_sync_attempt < SYNC_MIN_INTERVAL_SECONDS:
-                    raise ProbeError("Wait at least 60 seconds after the last connection attempt.")
+                    raise ManualError("Wait at least 60 seconds after the last connection attempt.")
                 device = bluetooth.async_ble_device_from_address(
                     self.hass, self.address, connectable=True
                 )
                 if device is None:
-                    raise ProbeError("No connectable brush found.")
+                    raise ManualError("No connectable brush found.")
                 self._last_sync_attempt = time.monotonic()
                 client = None
                 try:
-                    async with probe_step("connecting to the brush", SLOW_CONNECT_SECONDS):
+                    async with manual_step("connecting to the brush", SLOW_CONNECT_SECONDS):
                         client = await self._async_establish_brush_connection(
                             device, max_attempts=1, client_class=SlowConnectClient
                         )
+                    if resetting:
+                        report, reading = await reset_head(client, guard, expected)
+                        self._apply_refill(reading)
+                        self._push()
+                        return report
                     report = await inspect_records(
                         client, guard, include_older=include_older, expected=expected,
                     )
@@ -2210,15 +2232,17 @@ class OralBLiveCoordinator:
                     if client is not None:
                         await self._async_close_brief_client(client)
 
-        self._probe_task = self.hass.async_create_task(
-            run(), "oralb_live_protocol6_probe", eager_start=False
+        self._manual_task = self.hass.async_create_task(
+            run(), f"oralb_live_{operation}", eager_start=False
         )
         try:
-            return await self._probe_task
+            return await self._manual_task
         except (BleakError, TimeoutError, OSError, RuntimeError) as err:
-            raise ProbeError("Bluetooth test interrupted. No records were imported.") from err
+            if resetting:
+                raise ManualError("Bluetooth interrupted. Check the counters before trying again.") from err
+            raise ManualError("Bluetooth test interrupted. No records were imported.") from err
         finally:
-            self._probe_task = None
+            self._manual_task = None
 
     async def _async_sync_sequence(self) -> None:
         """Sync every session generation, including back-to-back sessions."""

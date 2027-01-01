@@ -1,3 +1,18 @@
+reset_brush_head:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          filter:
+            - integration: oralb_live
+              domain: sensor
+    confirm_reset:
+      required: true
+      default: false
+      selector:
+        boolean:
+
 probe_protocol6:
   fields:
     entity_id:

@@ -26,6 +26,7 @@ def test_profiles_are_conservative_and_share_decoders():
         assert features.slow_connect is verified
         assert features.sample_stop_timer is verified
         assert features.manual_selection is verified
+        assert features.head_reset is (verified or identity == (49, 6, 50))
         assert features.verify_silent_battery is verified
         assert features.capture == ("once" if verified else "retry" if version == 6 else "off")
         assert features.zero_runtime_unavailable == (version == 6)
@@ -220,7 +221,7 @@ def test_stop_battery_owns_its_read_budget_and_no_second_wake(delay, success):
             assert "connecting" in {p["sync_status"] for p in t.publications}
             if not success:
                 assert c.data["sync_status"] == "retrying"
-                with pytest.raises(h.coordinator.ProbeError, match="waiting to retry"):
+                with pytest.raises(h.coordinator.ManualError, match="waiting to retry"):
                     await c.async_probe_protocol6(include_older=False)
                 return
             assert "reading" in {p["sync_status"] for p in t.publications}

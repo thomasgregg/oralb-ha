@@ -16,7 +16,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .coordinator import OralBLiveCoordinator
 from .history import IDENTIFIER
-from .protocol6_probe import ProbeError
+from .sync_transport import ManualError
 
 
 def _instant(value: str) -> datetime:
@@ -106,16 +106,18 @@ def async_register_services(hass: HomeAssistant) -> None:
             "sessions": brush.history.sessions(dt_util.utcnow(), start, end, person_id),
         }
 
-    async def probe_protocol6(call: ServiceCall) -> ServiceResponse:
-        """Acknowledge this single test explicitly, with a named admin caller."""
+    async def manual_action(call: ServiceCall) -> ServiceResponse:
+        """Require a named, active administrator and control of the selected brush."""
         if call.context.user_id is None:
             raise Unauthorized(context=call.context)
         brush, user = await resolve(call, control=True)
         if user is None or not user.is_admin or not user.is_active:
             raise Unauthorized(context=call.context)
         try:
+            if call.service == "reset_brush_head":
+                return await brush.async_reset_brush_head()
             return await brush.async_probe_protocol6(include_older=call.data["include_older"])
-        except ProbeError as exc:
+        except ManualError as exc:
             raise ServiceValidationError(str(exc)) from exc
 
     async def assign_session(call: ServiceCall) -> None:
@@ -152,7 +154,15 @@ def async_register_services(hass: HomeAssistant) -> None:
             brush.people_changed(changed, removed)
 
     hass.services.async_register(
-        DOMAIN, "probe_protocol6", probe_protocol6,
+        DOMAIN, "reset_brush_head", manual_action,
+        schema=vol.Schema({
+            vol.Required("entity_id"): cv.entity_id,
+            vol.Required("confirm_reset"): vol.All(bool, True),
+        }),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN, "probe_protocol6", manual_action,
         schema=vol.Schema({
             vol.Required("entity_id"): cv.entity_id,
             vol.Required("confirm_selection"): vol.All(bool, True),

@@ -14,7 +14,8 @@ import voluptuous as vol  # Import after Core installs its validation backend.
 
 from custom_components.oralb_live import async_setup, const, coordinator, protocol6_probe
 from custom_components.oralb_live.protocol import decode_session_record, parse_session_record
-from custom_components.oralb_live.protocol6_probe import ProbeError, describe, inspect_records
+from custom_components.oralb_live.protocol6_probe import describe, inspect_records
+from custom_components.oralb_live.sync_transport import ManualError
 from tests.test_sensor_restart import _brush, _home
 
 # Public fixtures from #93, comment 8077533965. The first pair is one revision.
@@ -146,7 +147,7 @@ def test_backwards_brush_clock_and_shifted_slots():
 def test_identity_must_match_on_current_connection(identity):
     client = Client()
     client.values[const.CHAR_MODEL_ID] = identity
-    with pytest.raises(ProbeError):
+    with pytest.raises(ManualError):
         asyncio.run(inspect_records(client, lambda: None, include_older=True))
     assert not client.writes
 
@@ -157,7 +158,7 @@ def test_identity_must_match_on_current_connection(identity):
 def test_require_capabilities_and_write_response(missing):
     client = Client()
     client.properties[missing] = ["write-without-response"] if missing == COMMAND else []
-    with pytest.raises(ProbeError):
+    with pytest.raises(ManualError):
         asyncio.run(inspect_records(client, lambda: None, include_older=True))
     assert not client.writes
 
@@ -182,7 +183,7 @@ def test_never_retry_or_write_cleanup_after_failure(fault):
                 raise BleakError("failed")
 
     client.write_gatt_char = interrupt
-    with pytest.raises((ProbeError, TimeoutError, BleakError, asyncio.CancelledError)):
+    with pytest.raises((ManualError, TimeoutError, BleakError, asyncio.CancelledError)):
         asyncio.run(inspect_records(client, lambda: None, include_older=True))
     assert client.writes == [0, 1]
 
@@ -236,7 +237,7 @@ def test_preconditions_block_before_connect(tmp_path, reason):
             patch.object(coordinator.bluetooth, "async_last_service_info", return_value=info),
             patch.object(coordinator.bluetooth, "async_ble_device_from_address") as device,
             patch.object(brush, "_async_establish_brush_connection") as connect,
-            pytest.raises(ProbeError),
+            pytest.raises(ManualError),
         ):
             await brush.async_probe_protocol6(include_older=True)
         device.assert_not_called()
@@ -278,17 +279,17 @@ def test_loss_of_authority_while_waiting_for_a_read(tmp_path, loss):
             if loss == "unload":
                 task = asyncio.create_task(brush.async_probe_protocol6(include_older=True))
                 await asyncio.wait_for(got_read.wait(), timeout=2)
-                with pytest.raises(ProbeError):
+                with pytest.raises(ManualError):
                     await brush.async_probe_protocol6(include_older=False)
                 await brush.async_stop()
                 with pytest.raises(asyncio.CancelledError):
                     await task
             else:
-                with pytest.raises(ProbeError):
+                with pytest.raises(ManualError):
                     await brush.async_probe_protocol6(include_older=True)
         connect.assert_awaited_once()
         assert not client.is_connected and not client.writes
-        assert brush._probe_task is None and not brush._connect_lock.locked()
+        assert brush._manual_task is None and not brush._connect_lock.locked()
     asyncio.run(exercise())
 
 
@@ -386,7 +387,7 @@ def test_last_connection_may_be_fresh_while_other_advertisement_is_stale(tmp_pat
             patch.object(coordinator.bluetooth, "async_last_service_info",
                          side_effect=[advertisement(), advertisement(age=20)]),
             patch.object(brush, "_async_establish_brush_connection") as connect,
-            pytest.raises(ProbeError),
+            pytest.raises(ManualError),
         ):
             await brush.async_probe_protocol6(include_older=True)
         connect.assert_not_awaited()
@@ -447,11 +448,11 @@ def test_slow_connection_requires_live_identity_and_idle_state(tmp_path, after):
                 assert client.writes == [0, 1, 2, 3, 4, 5, 0]
                 assert brush._sync_window_blocker() is not None
             else:
-                with pytest.raises(ProbeError, match="Cannot test now"):
+                with pytest.raises(ManualError, match="Cannot test now"):
                     await brush.async_probe_protocol6(include_older=True)
                 assert not client.writes
         assert not client.is_connected and not brush._connect_lock.locked()
-        assert brush._probe_task is None
+        assert brush._manual_task is None
     asyncio.run(exercise())
 
 
@@ -501,7 +502,7 @@ def test_probe_timeout_identifies_stage_and_releases_lock(tmp_path, failure):
             patch.object(brush, "_async_establish_brush_connection", side_effect=connect) as establish,
             patch.object(coordinator, "SLOW_CONNECT_SECONDS", 0.1),
             patch.object(protocol6_probe, "PROBE_SCAN_SECONDS", 0.1),
-            pytest.raises(ProbeError, match=f"Timed out while {stage}") as error,
+            pytest.raises(ManualError, match=f"Timed out while {stage}") as error,
         ):
             await asyncio.wait_for(brush.async_probe_protocol6(include_older=True), timeout=2)
         assert "private" not in str(error.value)
@@ -509,7 +510,7 @@ def test_probe_timeout_identifies_stage_and_releases_lock(tmp_path, failure):
         if failure not in ("connect", "wrapped"):
             assert not client.is_connected
         assert client.writes == ([] if failure in ("connect", "wrapped", "clock") else [0, 1])
-        assert not brush._connect_lock.locked() and brush._probe_task is None
+        assert not brush._connect_lock.locked() and brush._manual_task is None
     asyncio.run(exercise())
 
 
@@ -526,7 +527,7 @@ def test_expired_scan_cannot_start_a_write_after_idle_check():
 
         with (
             patch.object(loop, "time", side_effect=lambda: now),
-            pytest.raises(ProbeError, match="selecting slot 0 on FF21"),
+            pytest.raises(ManualError, match="selecting slot 0 on FF21"),
         ):
             await inspect_records(client, guard, include_older=True)
         assert not client.writes
@@ -576,7 +577,7 @@ def test_optional_timer_never_hides_lost_connection(interrupt):
         return await read(uuid)
 
     client.read_gatt_char = timer_read
-    with pytest.raises(asyncio.CancelledError if interrupt == "cancel" else ProbeError):
+    with pytest.raises(asyncio.CancelledError if interrupt == "cancel" else ManualError):
         asyncio.run(inspect_records(client, lambda: None, include_older=False))
     assert client.writes == [0]
 
@@ -623,7 +624,7 @@ def test_identity_must_remain_exact_if_another_firmware_is_supported(tmp_path, c
                 report = await brush.async_probe_protocol6(include_older=False)
                 assert "local_duration" not in report and client.writes == [0]
             else:
-                with pytest.raises(ProbeError) as error:
+                with pytest.raises(ManualError) as error:
                     await brush.async_probe_protocol6(include_older=False)
                 assert not client.writes
                 if case == "menu":
